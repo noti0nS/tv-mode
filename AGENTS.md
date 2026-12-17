@@ -1,0 +1,139 @@
+# Guide for AI assistants
+
+TV Mode is a Windows program that moves Steam Big Picture to a TV, switches the sound, and lets an Xbox-style controller run the desktop. Most people who send you here want it **installed and set up**. That is the first part. Working on the code is the second.
+
+Talk to the person in their own language. The program itself is in English.
+
+## Install it for someone
+
+Use the release. Do not build from source unless they ask. Run the commands in PowerShell on the person's own PC; if you cannot run commands there, walk them through "Install" in README.md instead.
+
+Ask before step 5, because it closes Steam and any game in it. The other steps change nothing outside the `TVMode` folder and the desktop.
+
+### 1. Check the PC
+
+```powershell
+[Environment]::Is64BitOperatingSystem
+Test-Path 'HKCU:\Software\Valve\Steam'
+Get-Process 'TV Mode' -ErrorAction SilentlyContinue
+```
+
+It needs 64-bit Windows 10 or 11 and Steam, signed in at least once. If TV Mode is already open, ask the person to right-click its icon beside the clock and choose **Quit**. Do not end the process: quitting puts their screens and sound back.
+
+### 2. Download and check
+
+```powershell
+$dir = Join-Path $env:TEMP "tv-mode-$(Get-Random)"
+New-Item -ItemType Directory $dir | Out-Null
+$url = 'https://github.com/noti0nS/tv-mode/releases/latest/download/TV-Mode-windows-x64.zip'
+Invoke-WebRequest $url -OutFile "$dir\tv.zip" -UseBasicParsing
+Invoke-WebRequest "$url.sha256" -OutFile "$dir\tv.sha256" -UseBasicParsing
+(Get-FileHash "$dir\tv.zip").Hash -eq ((Get-Content "$dir\tv.sha256") -split ' ')[0]
+Expand-Archive "$dir\tv.zip" $dir
+"$dir\TV-Mode-windows-x64"
+```
+
+The check must print `True`. If not, stop and tell the person. The program is not code-signed, so Windows SmartScreen or an antivirus may warn. Tell them, and let them decide; do not turn protection off.
+
+### 3. Copy it into place, without opening it
+
+Use the folder printed above as `$pkg`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$pkg\Install.ps1" -NoPrompt -NoStart
+```
+
+It goes to `%USERPROFILE%\TVMode`, with a desktop shortcut.
+
+### 4. Choose the TV and the sound
+
+List what is connected. The TV and the headset must be on:
+
+```powershell
+& "$env:USERPROFILE\TVMode\TV Mode.exe" --devices | Out-String
+```
+
+```json
+{
+  "screens": [{ "id": "XXX8000", "name": "Smart TV Pro", "main": false, "width": 2560, "height": 1440 }],
+  "outputs": [{ "name": "Speakers (JBL Quantum 360 Wireless Game)", "current": true }]
+}
+```
+
+Tell the person which screen looks like the TV and which outputs look like the TV and the headset, and have them confirm. Then write `settings.json` beside the program, **while TV Mode is closed** (it overwrites the file when open):
+
+```json
+{
+  "watch": true,
+  "restore": true,
+  "make_main": true,
+  "sound": "Headset",
+  "tv": "XXX8000",
+  "tv_audio": "Smart TV Pro (AMD High Definition Audio Device)",
+  "headset_audio": "Speakers (JBL Quantum 360 Wireless Game)"
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `watch` | Act by itself when Big Picture opens |
+| `restore` | Put screens and sound back when it closes |
+| `make_main` | Make the TV the main screen, where most games open |
+| `sound` | Sound when Big Picture opens: `Tv`, `Headset` or `Leave` |
+| `tv` | The `id` of a screen from `--devices`, copied exactly |
+| `tv_audio`, `headset_audio` | The `name` of an output from `--devices`, copied exactly |
+
+If an existing `settings.json` is there, this is an update: keep it unless they want changes. With no file, the program guesses on first start, and everything can also be changed in its window.
+
+### 5. Controller buttons in Steam (ask first)
+
+Say this before running it: Steam will close and reopen, any running game has to be closed, and their current Steam desktop layout for Xbox controllers is replaced. A backup is kept.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\TVMode\Apply-SteamLayout.ps1"
+```
+
+Success prints `Layout installed. Backup: ...`. If several people use Steam on this PC, it uses the account signed in now; `-Account <number>` picks another. `-Undo` puts the newest backup back. On an error, read the message: it says whether anything was changed.
+
+### 6. Open it and check
+
+```powershell
+explorer.exe "$env:USERPROFILE\TVMode\TV Mode.exe"
+Start-Sleep 3
+[bool](Get-Process 'TV Mode' -ErrorAction SilentlyContinue)
+```
+
+Open it through `explorer.exe` as shown. Started directly, it can close together with your session, or see a private copy of the registry if your app is sandboxed.
+
+Then ask the person to do these, since only they can see and press them:
+
+1. In the window, check the TV and the two sounds, and turn on **Start with Windows** if they want it. Do not write that registry entry yourself.
+2. Open Big Picture. It should move to the TV.
+3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back.
+4. On the desktop, press **Y** with a text box selected: the floating keyboard opens.
+
+Finish by telling them the buttons (README.md, "Controller") and that **Controller help** in the program lists them all.
+
+### When something fails
+
+| What they see | Cause and fix |
+|---|---|
+| The controller does nothing on the desktop | Steam is closed, or step 5 was skipped |
+| Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
+| "Another program is using one of these shortcuts" | Something else holds Ctrl+Alt+F5, F6, F7 or F8. The controller buttons send those keys, so close it or change its shortcut |
+| "... is not connected" | That TV or headset is off. Turn it on and try again |
+| "Click the screen that is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
+| "Big Picture is already open" | It was open before TV Mode. Press **Move to TV** |
+| The floating keyboard ignores the controller | It reads XInput, so the controller must be Xbox-style or in XInput mode |
+
+To update or remove it, follow README.md, "Update or remove".
+
+## Work on the code
+
+- Rust and [Rune](https://github.com/anomalyco/rune), Windows only. README.md, "Build" and "Code", has the commands and what each file does.
+- Run `cargo test` before finishing. Check the look with `--scene <name> --snap out.png`, which opens no window and does not disturb a running copy.
+- Rune's revision is pinned, and its patches in `Cargo.toml` must use the same one.
+- Never end a running TV Mode that has a `before.json` beside it: Big Picture is on the TV and the screens have not been put back.
+- Try changes to `steam/Apply-SteamLayout.ps1` with `-OutDir`, or with `-SteamDir` pointing to a copy. Do not restart someone's Steam to test.
+- `.ps1` files must work in Windows PowerShell 5.1 and stay plain ASCII. `tools/Package.ps1` is the exception: it needs PowerShell 7.
+- To release: raise `version` in `Cargo.toml`, run `pwsh tools/Package.ps1`, tag `v<version>`, and attach the zip and its `.sha256` from `target/package`. Keep both file names: the download links depend on them.

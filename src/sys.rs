@@ -16,6 +16,7 @@ use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWST
 #[derive(Clone, Debug, PartialEq)]
 pub struct Screen {
     /// Model code from the monitor itself; it survives unplugging and port changes.
+    /// Two of the same model also carry the place they are plugged into, to tell them apart.
     pub id: String,
     pub name: String,
     pub x: i32,
@@ -58,8 +59,22 @@ fn wide(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
 }
 
-/// The path's monitor (code, name) and the index of its desktop position in the modes.
-fn describe(path: &DISPLAYCONFIG_PATH_INFO) -> Option<(String, String, usize)> {
+/// Each path's monitor (code, name) and the index of its desktop position in the modes.
+fn describe_all(paths: &[DISPLAYCONFIG_PATH_INFO]) -> Vec<Option<(String, String, usize)>> {
+    let all: Vec<_> = paths.iter().map(describe).collect();
+    let ids = distinct(&all.iter().flatten().map(|m| (m.0.clone(), m.1.clone())).collect::<Vec<_>>());
+    let mut ids = ids.into_iter();
+    all.into_iter().map(|m| m.and_then(|(_, _, name, i)| Some((ids.next()?, name, i)))).collect()
+}
+
+/// The model code alone, or with the place it is plugged into when another screen has the same code.
+fn distinct(screens: &[(String, String)]) -> Vec<String> {
+    let shared = |model: &str| screens.iter().filter(|s| s.0 == model).count() > 1;
+    screens.iter().map(|(model, place)| if shared(model) { format!("{model}#{place}") } else { model.clone() }).collect()
+}
+
+/// The path's monitor (model code, place, name) and the index of its desktop position in the modes.
+fn describe(path: &DISPLAYCONFIG_PATH_INFO) -> Option<(String, String, String, usize)> {
     unsafe {
         let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
         t.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
@@ -71,19 +86,20 @@ fn describe(path: &DISPLAYCONFIG_PATH_INFO) -> Option<(String, String, usize)> {
         }
         // \\?\DISPLAY#XXX8000#7&1b16f45a&0&UID264#{...}
         let device = wide(&t.monitorDevicePath);
-        let id = device.split('#').nth(1)?.to_string();
+        let mut parts = device.split('#').skip(1);
+        let (model, place) = (parts.next()?.to_string(), parts.next().unwrap_or_default().to_string());
         let name = wide(&t.monitorFriendlyDeviceName);
         let name = if name.is_empty() { "Screen".into() } else { name };
-        Some((id, name, path.sourceInfo.Anonymous.modeInfoIdx as usize))
+        Some((model, place, name, path.sourceInfo.Anonymous.modeInfoIdx as usize))
     }
 }
 
 pub fn screens() -> Result<Vec<Screen>, String> {
     let (paths, modes) = layout()?;
-    Ok(paths
-        .iter()
-        .filter_map(|p| {
-            let (id, name, i) = describe(p)?;
+    Ok(describe_all(&paths)
+        .into_iter()
+        .filter_map(|m| {
+            let (id, name, i) = m?;
             let m = unsafe { modes.get(i)?.Anonymous.sourceMode };
             Some(Screen { id, name, x: m.position.x, y: m.position.y, w: m.width as i32, h: m.height as i32 })
         })
@@ -95,8 +111,7 @@ pub fn screens() -> Result<Vec<Screen>, String> {
 pub fn arrange(to: &[(String, i32, i32)]) -> Result<(), String> {
     let (paths, mut modes) = layout()?;
     let mut changed = false;
-    for p in &paths {
-        let Some((id, _, i)) = describe(p) else { continue };
+    for (id, _, i) in describe_all(&paths).into_iter().flatten() {
         let Some((_, x, y)) = to.iter().find(|t| t.0 == id) else { return Ok(()) };
         let Some(m) = modes.get_mut(i) else { continue };
         let pos = unsafe { &mut m.Anonymous.sourceMode.position };
@@ -349,6 +364,12 @@ mod tests {
         assert_eq!(steady("3 - Smart TV Pro (AMD High Definition Audio Device)"), "Smart TV Pro (AMD High Definition Audio Device)");
         assert_eq!(steady("Speakers (2- JBL Quantum 360 Wireless Game)"), "Speakers (JBL Quantum 360 Wireless Game)");
         assert_eq!(steady("Speakers"), "Speakers");
+    }
+
+    #[test]
+    fn two_of_the_same_screen_get_different_ids() {
+        let s = |m: &str, p: &str| (m.to_string(), p.to_string());
+        assert_eq!(distinct(&[s("A", "1"), s("TV", "2"), s("A", "3")]), ["A#1", "TV", "A#3"]);
     }
 
     #[test]

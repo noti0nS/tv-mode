@@ -54,7 +54,9 @@ pub const SETTINGS: &str = "settings.json";
 pub const BEFORE: &str = "before.json";
 
 pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
-    serde_json::from_slice(&std::fs::read(file(name)).ok()?).ok()
+    let bytes = std::fs::read(file(name)).ok()?;
+    // Windows PowerShell and Notepad may put a byte order mark first, which JSON does not allow.
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
 pub fn save<T: Serialize>(name: &str, value: &T) -> Result<(), String> {

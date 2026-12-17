@@ -18,6 +18,10 @@ const ID: &str = "io.tv-mode.app";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--devices") {
+        println!("{}", devices());
+        return;
+    }
     let background = args.iter().any(|a| a == "--background");
     let tooling = args.iter().any(|a| a.starts_with("--") && a != "--background");
     if !tooling && !rune::single_instance(ID) {
@@ -104,6 +108,22 @@ fn main() {
     let _ = tx.send(Cmd::Quit);
     let _ = worker.join();
     tray.lock().unwrap().take();
+}
+
+/// What `settings.json` can name, as JSON, for setting up without the window.
+fn devices() -> String {
+    sys::init_com();
+    let screens: Vec<_> = sys::screens()
+        .unwrap_or_default()
+        .iter()
+        .map(|s| serde_json::json!({ "id": s.id, "name": s.name, "width": s.w, "height": s.h, "main": s.main() }))
+        .collect();
+    let outputs = sys::outputs().unwrap_or_default();
+    let current = sys::default_output();
+    let outputs: Vec<_> =
+        outputs.iter().map(|(name, id)| serde_json::json!({ "name": name, "current": Some(id) == current.as_ref() })).collect();
+    let all = serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "screens": screens, "outputs": outputs });
+    serde_json::to_string_pretty(&all).unwrap_or_default()
 }
 
 /// A TV outline; its screen fills in while Big Picture is on the TV.

@@ -1,6 +1,21 @@
 # TV Mode
 
-Puts Steam Big Picture on the TV when it opens, sends the sound where you want it, and puts everything back when it closes. Adds controller shortcuts and a floating keyboard made for a controller. Lives in the notification area. Windows only, built with Rust and Rune.
+Puts Steam Big Picture on the TV when it opens, sends the sound where you want it, and puts everything back when it closes. Adds controller shortcuts and a floating keyboard made for a controller. Lives in the notification area, beside the clock.
+
+## Install
+
+You need Windows 10 or 11 (64-bit), Steam, a TV connected as a screen, and an Xbox-style controller.
+
+1. Download [TV-Mode-windows-x64.zip](https://github.com/noti0nS/tv-mode/releases/latest/download/TV-Mode-windows-x64.zip).
+2. Right-click it, choose **Extract All**, and open the new folder.
+3. Double-click **Install.cmd**. The program is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
+4. It asks whether to install the controller buttons in Steam. Answer `y` to use the buttons below. Steam closes and reopens, so close any game first.
+5. TV Mode opens. Click the screen that is your TV, and check **TV sound** and **Headset sound**.
+6. Turn on **Start with Windows** if you want it always ready.
+
+It goes in the `TVMode` folder inside your user folder, with a shortcut on the desktop.
+
+**Using an AI assistant?** Ask it: "Install TV Mode from https://github.com/noti0nS/tv-mode for me, following its AGENTS.md."
 
 ## Controller
 
@@ -15,19 +30,46 @@ On the desktop:
 
 | Press | Does |
 |---|---|
+| Right stick | Mouse |
+| Left stick | Scroll |
+| RT or A | Click |
+| LT | Right click |
+| B / X | Esc / Enter |
 | Y | Controller keyboard: sticks point, triggers type, B closes |
 | LB + Y | Big Picture on the TV |
 | LB + X | Sound: TV or headset |
 
 The app's **Controller help** screen lists every button. On a keyboard: Ctrl+Alt+F5 keyboard, F6 desktop, F7 Big Picture, F8 sound.
 
-The buttons come from Steam Input. `steam/Apply-SteamLayout.ps1` installs them: it closes Steam, backs up the current layouts, writes the new ones and reopens Steam. `-Undo` puts back the backup. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A and X. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam.
+Steam has to be running for the controller buttons to work, because they come from Steam Input.
+
+## If something is wrong
+
+- **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
+- **Buttons do nothing**: check that Steam is running, then run `Apply-SteamLayout.ps1` again.
+- **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
+- **Big Picture stays on the monitor**: click the screen that is your TV in the app, and keep **Switch automatically** on.
+
+## Update or remove
+
+To update, right-click the icon beside the clock, choose **Quit**, and install the new version the same way. Your settings stay.
+
+To remove it, turn off **Start with Windows** in the app, quit it from its icon, put the Steam buttons back, then delete the `TVMode` folder and the desktop shortcut. This puts the Steam buttons back as they were before the last time they were installed (Steam closes and reopens):
+
+    powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\TVMode\Apply-SteamLayout.ps1" -Undo
+
+## The Steam buttons
+
+`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A and X. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam.
 
 ## Build
+
+Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 
     cargo build --release
     cargo test
     target/release/tv-mode.exe --scene help --snap out.png   # waiting, playing, already-open, problem, help, menu
+    pwsh tools/Package.ps1                                   # the release zip, in target/package
 
 ## Code
 
@@ -36,6 +78,7 @@ The buttons come from Steam Input. `steam/Apply-SteamLayout.ps1` installs them: 
 - `src/keyboard.rs`: the floating controller keyboard
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window
 - `src/note.rs`: the short note shown when the sound changes
+- `steam/`: the controller buttons; `tools/`: the installer and the release package
 
 Settings are in `settings.json` beside the program. `before.json` exists only while Big Picture is on the TV, so a crash can still be undone.
 
