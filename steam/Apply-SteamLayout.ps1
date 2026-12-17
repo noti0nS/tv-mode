@@ -1,11 +1,36 @@
 # Installs the TV Mode desktop layout for Xbox-style controllers in Steam.
-#   -OutDir <folder>  only write the layout files there (nothing in Steam changes)
-#   -Undo             put back the newest backup
+#   -OutDir <folder>   only write the layout files there (nothing in Steam changes)
+#   -Undo              put back the newest backup
+#   -Account <number>  another Steam account on this PC (default: the one signed in, or the last one)
+#   -SteamDir <folder> another Steam folder (default: the installed one)
 # Steam rewrites these files while it runs, so this closes Steam first and reopens it after.
-param([string]$OutDir, [switch]$Undo)
+param([string]$OutDir, [switch]$Undo, [string]$Account, [string]$SteamDir)
 $ErrorActionPreference = 'Stop'
-$steam  = 'C:\Program Files (x86)\Steam'
-$cfg    = "$steam\steamapps\common\Steam Controller Configs\434026872\config"
+
+function Find-Steam {
+    $found = @(
+        (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -ErrorAction SilentlyContinue).InstallPath
+        (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    ) | Where-Object { $_ -and (Test-Path "$_\steam.exe") } | Select-Object -First 1
+    if (-not $found) { throw 'Steam was not found. Pass its folder with -SteamDir.' }
+    $found.Replace('/', '\').TrimEnd('\')
+}
+# The number Steam names the account's folders with. ActiveUser is 0 while Steam is closed.
+function Find-Account {
+    $active = (Get-ItemProperty 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction SilentlyContinue).ActiveUser
+    if ($active) { return "$active" }
+    $users = "$steam\config\loginusers.vdf"
+    if (Test-Path $users) {
+        $last = [regex]::Matches([IO.File]::ReadAllText($users), '(?i)"(\d{17})"\s*\{[^{}]*"timestamp"\s+"(\d+)"') |
+            Sort-Object { [long]$_.Groups[2].Value } | Select-Object -Last 1
+        if ($last) { return "$([long]$last.Groups[1].Value - 76561197960265728)" }
+    }
+    throw 'No Steam account was found. Sign in to Steam once, then try again.'
+}
+$steam = if ($SteamDir) { (Resolve-Path $SteamDir).Path.TrimEnd('\') } else { Find-Steam }
+if (-not $Account) { $Account = Find-Account }
+if ($Account -notmatch '^\d+$') { throw 'The account must be a number.' }
+$cfg    = "$steam\steamapps\common\Steam Controller Configs\$Account\config"
 $backup = Join-Path $PSScriptRoot 'backup'
 $types  = 'controller_xbox360', 'controller_xboxone'
 $utf8   = New-Object Text.UTF8Encoding $false
@@ -94,20 +119,62 @@ $($groups -join "`n")
 "@
 }
 
+function Get-Configset([string]$type) {
+    $file = "$cfg\configset_$type.vdf"
+    if (Test-Path $file) { [IO.File]::ReadAllText($file) } else { "`"controller_config`"`n{`n}`n" }
+}
+
 # The combinations held with the Xbox button work everywhere, also inside Big Picture. This keeps
-# the ones already in use and adds Xbox + A (Big Picture or desktop) and Xbox + X (TV or headset sound).
-$chordFrom = "$steam\steamapps\workshop\content\241100\1971760099\763857882703338619_legacy.bin"
-function Get-Chords {
-    $text = [IO.File]::ReadAllText($chordFrom).TrimEnd([char]0)
-    $first = [regex]'("id"\s+"0"\s+"mode"\s+"four_buttons"\s+"inputs"\s*\{)'
-    if (-not $first.IsMatch($text) -or $text.Contains('"button_a"')) { throw 'The Xbox button layout is not the one expected. Nothing was changed.' }
+# the ones already in use (or Steam's own, if none were chosen) and sets Xbox + A (Big Picture or
+# desktop) and Xbox + X (TV or headset sound).
+function Get-ChordBase([string]$type) {
+    $entry = [regex]::Match((Get-Configset $type), '"443510"\s*\{([^{}]*)\}').Groups[1].Value
+    $own = if ($entry -match '"autosave"\s+"1"') { "$cfg\443510\$type.vdf" }
+    elseif ($entry -match '"workshop"\s+"(\d+)"') { "$steam\steamapps\workshop\content\241100\$($Matches[1])\*_legacy.bin" }
+    foreach ($path in @($own, "$steam\controller_base\chord_xboxone.vdf") | Where-Object { $_ }) {
+        $file = Get-Item $path -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $file) { continue }
+        $text = [IO.File]::ReadAllText($file.FullName).TrimEnd([char]0)
+        if (Get-FaceButtons $text) { return $text }
+    }
+    throw 'No Xbox button layout that can be extended was found. Nothing was changed.'
+}
+# Where the A/B/X/Y inputs start in the layout.
+function Get-FaceButtons([string]$text) {
+    $id = [regex]::Match($text, '"(\d+)"\s+"button_diamond active"').Groups[1].Value
+    if (-not $id) { return }
+    $m = [regex]::Match($text, "`"id`"\s+`"$id`"\s+`"mode`"\s+`"four_buttons`"[^{}]*`"inputs`"\s*\{")
+    if ($m.Success) { $m.Index + $m.Length }
+}
+# Removes one button from the block that starts at $start.
+function Remove-Input([string]$text, [int]$start, [string]$name) {
+    $depth = 1
+    $from = -1
+    foreach ($m in [regex]::new('"[^"]*"|[{}]').Matches($text, $start)) {
+        if ($m.Value -eq '{') { $depth++ }
+        elseif ($m.Value -eq '}') {
+            $depth--
+            if ($depth -eq 1 -and $from -ge 0) { return $text.Remove($from, $m.Index + 1 - $from) }
+            if ($depth -eq 0) { break }
+        }
+        elseif ($depth -eq 1 -and $m.Value -eq "`"$name`"") { $from = $m.Index }
+    }
+    $text
+}
+function Get-Chords([string]$type) {
+    $text = Get-ChordBase $type
+    $at = Get-FaceButtons $text
+    $text = Remove-Input (Remove-Input $text $at 'button_a') $at 'button_x'
     $a = Get-Input 'button_a' 'key_press LEFT_CONTROL, Big Picture or desktop', 'key_press LEFT_ALT, Big Picture or desktop', 'key_press F6, Big Picture or desktop'
     $x = Get-Input 'button_x' 'key_press LEFT_CONTROL, TV or headset', 'key_press LEFT_ALT, TV or headset', 'key_press F8, TV or headset'
-    $text = $first.Replace($text, { param($m) $m.Value + "`n" + $a + "`n" + $x }, 1)
-    $url = "autosave://$cfg\443510\controller_xbox360.vdf".Replace('\', '\\')
-    ([regex]'("creator"\s+"-1")').Replace($text, { param($m) $m.Value + "`n`"url`" `"$url`"" }, 1)
+    $text = $text.Insert($at, "`n$a`n$x")
+    $url = "autosave://$cfg\443510\$type.vdf".Replace('\', '\\')
+    $text = [regex]::Replace($text, '"url"\s+"[^"]*"\s*', '')
+    $text = ([regex]'"controller_type"\s+"[^"]*"').Replace($text, "`"controller_type`"`t`t`"$type`"", 1)
+    ([regex]'"creator"\s+"[^"]*"').Replace($text, { "`"creator`"`t`t`"-1`"`n`t`"url`"`t`t`"$url`"" }, 1)
 }
-$chords = Get-Chords
+$chords = @{}
+if (-not $Undo) { foreach ($t in $types) { $chords[$t] = Get-Chords $t } }
 
 function Set-Autosave([string]$text, [string]$app) {
     $entry = "`"$app`"`n`t{`n`t`t`"autosave`"`t`t`"1`"`n`t}"
@@ -119,17 +186,21 @@ function Set-Autosave([string]$text, [string]$app) {
 if ($OutDir) {
     New-Item -ItemType Directory -Force $OutDir | Out-Null
     foreach ($t in $types) { [IO.File]::WriteAllText("$OutDir\$t.vdf", (Get-Layout $t), $utf8) }
-    [IO.File]::WriteAllText("$OutDir\chords.vdf", $chords, $utf8)
-    foreach ($t in $types) { [IO.File]::WriteAllText("$OutDir\configset_$t.vdf", (Set-Autosave (Set-Autosave ([IO.File]::ReadAllText("$cfg\configset_$t.vdf")) '413080') '443510'), $utf8) }
+    foreach ($t in $types) {
+        [IO.File]::WriteAllText("$OutDir\chords_$t.vdf", $chords[$t], $utf8)
+        [IO.File]::WriteAllText("$OutDir\configset_$t.vdf", (Set-Autosave (Set-Autosave (Get-Configset $t) '413080') '443510'), $utf8)
+    }
     return
 }
 
-$wasRunning = [bool](Get-Process steam -ErrorAction SilentlyContinue)
+# Only the Steam from this folder; one whose path cannot be read counts as this one.
+function Get-Steam { Get-Process steam -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path -eq "$steam\steam.exe" } }
+$wasRunning = [bool](Get-Steam)
 if ($wasRunning) {
     if ((Get-ItemProperty HKCU:\Software\Valve\Steam).RunningAppID) { throw 'A game is running. Close it first, then try again.' }
     Start-Process "$steam\steam.exe" -ArgumentList '-shutdown'
     $until = (Get-Date).AddSeconds(60)
-    while (Get-Process steam -ErrorAction SilentlyContinue) {
+    while (Get-Steam) {
         if ((Get-Date) -gt $until) { throw 'Steam did not close within a minute. Nothing was changed.' }
         Start-Sleep 1
     }
@@ -138,26 +209,28 @@ if ($wasRunning) {
 
 try {
     if ($Undo) {
-        $from = Get-ChildItem $backup -Directory | Sort-Object Name | Select-Object -Last 1
+        # Backups from before accounts were detected have no account in their name.
+        $from = Get-ChildItem $backup -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notlike '* *' -or $_.Name -like "* $Account" } | Sort-Object Name | Select-Object -Last 1
         if (-not $from) { throw 'There is no backup to put back.' }
         Copy-Item "$($from.FullName)\configset_*.vdf" $cfg -Force
+        foreach ($t in $types) {
+            if (Test-Path "$($from.FullName)\$t.vdf") { Copy-Item "$($from.FullName)\$t.vdf" "$cfg\413080" -Force }
+            if (Test-Path "$($from.FullName)\chords_$t.vdf") { Copy-Item "$($from.FullName)\chords_$t.vdf" "$cfg\443510\$t.vdf" -Force }
+        }
         "Put back the layout settings from $($from.Name)."
     }
     else {
-        $to = Join-Path $backup (Get-Date -Format 'yyyyMMdd-HHmmss')
+        $to = Join-Path $backup "$(Get-Date -Format 'yyyyMMdd-HHmmss') $Account"
         New-Item -ItemType Directory -Force $to, "$cfg\413080", "$cfg\443510" | Out-Null
         foreach ($t in $types) {
-            $set = "$cfg\configset_$t.vdf"
-            Copy-Item $set $to
+            $text = Get-Configset $t
+            [IO.File]::WriteAllText("$to\configset_$t.vdf", $text, $utf8)
             if (Test-Path "$cfg\413080\$t.vdf") { Copy-Item "$cfg\413080\$t.vdf" $to }
-            $text = [IO.File]::ReadAllText($set)
-            $text = Set-Autosave $text '413080'
-            if ($t -eq 'controller_xbox360') {
-                $text = Set-Autosave $text '443510'
-                [IO.File]::WriteAllText("$cfg\443510\$t.vdf", $chords, $utf8)
-            }
+            if (Test-Path "$cfg\443510\$t.vdf") { Copy-Item "$cfg\443510\$t.vdf" "$to\chords_$t.vdf" }
             [IO.File]::WriteAllText("$cfg\413080\$t.vdf", (Get-Layout $t), $utf8)
-            [IO.File]::WriteAllText($set, $text, $utf8)
+            [IO.File]::WriteAllText("$cfg\443510\$t.vdf", $chords[$t], $utf8)
+            [IO.File]::WriteAllText("$cfg\configset_$t.vdf", (Set-Autosave (Set-Autosave $text '413080') '443510'), $utf8)
         }
         "Layout installed. Backup: $to"
     }

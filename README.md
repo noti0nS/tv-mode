@@ -21,7 +21,7 @@ On the desktop:
 
 The app's **Controller help** screen lists every button. On a keyboard: Ctrl+Alt+F5 keyboard, F6 desktop, F7 Big Picture, F8 sound.
 
-The buttons come from Steam Input. `steam/Apply-SteamLayout.ps1` installs them: it closes Steam, backs up the current layouts, writes the new ones and reopens Steam. `-Undo` puts back the backup. The Steam account folder and the Xbox-button layout it builds on are set for one PC at the top of the script and in `$chordFrom`.
+The buttons come from Steam Input. `steam/Apply-SteamLayout.ps1` installs them: it closes Steam, backs up the current layouts, writes the new ones and reopens Steam. `-Undo` puts back the backup. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A and X. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam.
 
 ## Build
 
