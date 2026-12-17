@@ -126,7 +126,9 @@ function Get-Configset([string]$type) {
 
 # The combinations held with the Xbox button work everywhere, also inside Big Picture. This keeps
 # the ones already in use (or Steam's own, if none were chosen) and sets Xbox + A (Big Picture or
-# desktop) and Xbox + X (TV or headset sound).
+# desktop) and Xbox + X (TV or headset sound). The buttons left for your own shortcuts send F24, a
+# key nothing uses: with no binding, Steam takes the combination for the Xbox button alone and
+# brings Big Picture to the front.
 function Get-ChordBase([string]$type) {
     $entry = [regex]::Match((Get-Configset $type), '"443510"\s*\{([^{}]*)\}').Groups[1].Value
     $own = if ($entry -match '"autosave"\s+"1"') { "$cfg\443510\$type.vdf" }
@@ -139,13 +141,14 @@ function Get-ChordBase([string]$type) {
     }
     throw 'No Xbox button layout that can be extended was found. Nothing was changed.'
 }
-# Where the A/B/X/Y inputs start in the layout.
-function Get-FaceButtons([string]$text) {
-    $id = [regex]::Match($text, '"(\d+)"\s+"button_diamond active"').Groups[1].Value
+# Where the inputs of one part of the controller start in the layout.
+function Get-Inputs([string]$text, [string]$source, [string]$mode) {
+    $id = [regex]::Match($text, "`"(\d+)`"\s+`"$source active`"").Groups[1].Value
     if (-not $id) { return }
-    $m = [regex]::Match($text, "`"id`"\s+`"$id`"\s+`"mode`"\s+`"four_buttons`"[^{}]*`"inputs`"\s*\{")
+    $m = [regex]::Match($text, "`"id`"\s+`"$id`"\s+`"mode`"\s+`"$mode`"[^{}]*`"inputs`"\s*\{")
     if ($m.Success) { $m.Index + $m.Length }
 }
+function Get-FaceButtons([string]$text) { Get-Inputs $text 'button_diamond' 'four_buttons' }
 # Removes one button from the block that starts at $start.
 function Remove-Input([string]$text, [int]$start, [string]$name) {
     $depth = 1
@@ -168,6 +171,16 @@ function Get-Chords([string]$type) {
     $a = Get-Input 'button_a' 'key_press LEFT_CONTROL, Big Picture or desktop', 'key_press LEFT_ALT, Big Picture or desktop', 'key_press F6, Big Picture or desktop'
     $x = Get-Input 'button_x' 'key_press LEFT_CONTROL, TV or headset', 'key_press LEFT_ALT, TV or headset', 'key_press F8, TV or headset'
     $text = $text.Insert($at, "`n$a`n$x")
+    foreach ($free in @(
+            @('button_diamond', 'four_buttons', 'button_b'),
+            @('dpad', 'dpad', 'dpad_north'), @('dpad', 'dpad', 'dpad_south'), @('dpad', 'dpad', 'dpad_east'), @('dpad', 'dpad', 'dpad_west'),
+            @('right_joystick', '\w+', 'click'), @('left_trigger', 'trigger', 'edge'))) {
+        $at = Get-Inputs $text $free[0] $free[1]
+        # A button that already does something keeps it.
+        if ($at -and (Remove-Input $text $at $free[2]) -ceq $text) {
+            $text = $text.Insert($at, "`n$(Get-Input $free[2] 'key_press F24, Your shortcut')")
+        }
+    }
     $url = "autosave://$cfg\443510\$type.vdf".Replace('\', '\\')
     $text = [regex]::Replace($text, '"url"\s+"[^"]*"\s*', '')
     $text = ([regex]'"controller_type"\s+"[^"]*"').Replace($text, "`"controller_type`"`t`t`"$type`"", 1)

@@ -4,7 +4,7 @@
 //! It never takes focus: text goes to whatever window was in front. Steam also turns the controller
 //! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
 use crate::{note, sys};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -21,6 +21,10 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static CLOSE: AtomicBool = AtomicBool::new(false);
 /// Marks the keys we send, so our own hook lets them through.
 const OURS: usize = 0x7476_6d64;
+
+pub fn is_open() -> bool {
+    OPEN.load(SeqCst)
+}
 
 /// Opens the keyboard, or closes it when it is open.
 pub fn toggle() {
@@ -73,14 +77,32 @@ enum Shift {
     Lock,
 }
 
+/// The Xbox button, which the documented XInput call leaves out.
+pub const XBOX: u16 = 0x0400;
+
+#[repr(C)]
+#[derive(Default)]
+struct FullState {
+    state: XINPUT_STATE,
+    reserved: u32,
+}
+#[link(name = "xinput1_4", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// Same as `XInputGetState`, with the Xbox button.
+    #[link_ordinal(100)]
+    fn xinput_get_state_ex(index: u32, state: *mut FullState) -> u32;
+}
+/// Where the controller was last found: asking for an empty place is slow.
+static PLACE: AtomicU32 = AtomicU32::new(0);
+
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
-struct Pad {
-    buttons: u16,
-    triggers: [bool; 2],
-    sticks: [(f32, f32); 2],
+pub struct Pad {
+    pub buttons: u16,
+    pub triggers: [bool; 2],
+    pub sticks: [(f32, f32); 2],
 }
 
-fn read_pad() -> Option<Pad> {
+pub fn read_pad() -> Option<Pad> {
     // `TV_MODE_TEST_PAD` names a file standing in for the controller: buttons lt rt lx ly rx ry.
     if let Ok(path) = std::env::var("TV_MODE_TEST_PAD") {
         let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -88,12 +110,14 @@ fn read_pad() -> Option<Pad> {
         let at = |i: usize| v.get(i).copied().unwrap_or(0.0);
         return Some(Pad { buttons: at(0) as u16, triggers: [at(1) > 0.3, at(2) > 0.3], sticks: [(at(3), at(4)), (at(5), at(6))] });
     }
-    (0..4).find_map(|i| {
-        let mut s = XINPUT_STATE::default();
-        if unsafe { XInputGetState(i, &mut s) } != 0 {
+    let last = PLACE.load(SeqCst);
+    std::iter::once(last).chain((0..4).filter(|i| *i != last)).find_map(|i| {
+        let mut s = FullState::default();
+        if unsafe { xinput_get_state_ex(i, &mut s) } != 0 {
             return None;
         }
-        let g = s.Gamepad;
+        PLACE.store(i, SeqCst);
+        let g = s.state.Gamepad;
         let f = |v: i16| f32::from(v) / 32767.0;
         Some(Pad {
             buttons: g.wButtons.0,

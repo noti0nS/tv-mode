@@ -83,6 +83,21 @@ Tell the person which screen looks like the TV and which outputs look like the T
 | `tv` | The `id` of a screen from `--devices`, copied exactly |
 | `tv_audio`, `headset_audio` | The `name` of an output from `--devices`, copied exactly |
 
+The person can also have their own controller shortcuts. Ask whether they want any, such as a program they open often. Add `shortcuts` to the same file:
+
+```json
+"shortcuts": [
+  { "button": "Up", "name": "Snipping Tool", "action": { "Open": "shell:AppsFolder\\Microsoft.ScreenSketch_8wekyb3d8bbwe!App" } },
+  { "button": "Down", "name": "Save as", "action": { "Keys": "Ctrl+Shift+S" } },
+  { "button": "B", "name": "Lock the PC", "action": { "Do": "Lock" } }
+]
+```
+
+- `button` is pressed while the Xbox button is held: `Up`, `Down`, `Left`, `Right` (D-pad), `B`, `RightStick` or `LT`. Use each once.
+- `Open` takes a full path, a link, or `shell:AppsFolder\\` and the `AppID` that `Get-StartApps` prints for a program.
+- `Do` takes `Screenshot`, `ShowDesktop`, `CloseWindow`, `TaskManager`, `BigPicture`, `Keyboard`, `PlayPause`, `Mute`, `Lock` or `Sleep`.
+- An entry that cannot be read is left out, so check that it shows under **Your shortcuts** in the program.
+
 If an existing `settings.json` is there, this is an update: keep it unless they want changes. With no file, the program guesses on first start, and everything can also be changed in its window.
 
 ### 5. Controller buttons in Steam (ask first)
@@ -120,6 +135,8 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 |---|---|
 | The controller does nothing on the desktop | Steam is closed, or step 5 was skipped |
 | Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
+| One of their own shortcuts does nothing | Open **Your shortcuts** and press **Try**. If that works, the controller is not reporting its Xbox button: use XInput mode |
+| One of their own shortcuts also brings Big Picture to the front | Their Steam layout is from 0.1.0, so Steam sees only the Xbox button. Run `Apply-SteamLayout.ps1` again |
 | "Another program is using one of these shortcuts" | Something else holds Ctrl+Alt+F5, F6, F7 or F8. The controller buttons send those keys, so close it or change its shortcut |
 | "... is not connected" | That TV or headset is off. Turn it on and try again |
 | "Click the screen that is your TV first" | `tv` is empty in `settings.json`; choose it in the window |

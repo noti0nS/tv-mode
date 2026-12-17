@@ -5,6 +5,8 @@ mod engine;
 mod help;
 mod keyboard;
 mod note;
+mod shortcut_page;
+mod shortcuts;
 mod sys;
 mod theme;
 mod ui;
@@ -55,7 +57,12 @@ fn main() {
     let (tx, rx) = mpsc::channel::<Cmd>();
     let handle = app.handle();
     let for_ui = tx.clone();
-    handle.update(move |a, _| a.send = Some(for_ui));
+    let later = handle.clone();
+    handle.update(move |a, _| {
+        a.send = Some(for_ui);
+        a.later = Some(Arc::new(move |f: ui::Change| later.update(move |a, _| f(a))));
+    });
+    shortcuts::watch(tx.clone());
 
     let tray: Arc<Mutex<Option<Tray>>> = Arc::default();
     let (tray_app, tray_tx) = (handle.clone(), tx.clone());

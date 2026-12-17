@@ -4,7 +4,11 @@ use crate::sys::Screen;
 use crate::theme::*;
 use rune::{Color, Cx, El, ScrollSpec, Shadow, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance};
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
+
+/// A change made later, from another thread.
+pub type Change = Box<dyn FnOnce(&mut App) + Send>;
 
 pub struct App {
     pub cfg: Config,
@@ -12,18 +16,20 @@ pub struct App {
     pub send: Option<Sender<Cmd>>,
     pub open_menu: Option<&'static str>,
     pub help: bool,
+    pub shortcuts: crate::shortcut_page::Page,
+    pub later: Option<Arc<dyn Fn(Change) + Send + Sync>>,
 }
 
 impl App {
     pub fn new() -> Self {
-        Self { cfg: Config::default(), snap: Snapshot::default(), send: None, open_menu: None, help: false }
+        Self { cfg: Config::default(), snap: Snapshot::default(), send: None, open_menu: None, help: false, shortcuts: Default::default(), later: None }
     }
-    fn tell(&self, c: Cmd) {
+    pub fn tell(&self, c: Cmd) {
         if let Some(s) = &self.send {
             let _ = s.send(c);
         }
     }
-    fn change(&mut self, f: impl FnOnce(&mut Config)) {
+    pub fn change(&mut self, f: impl FnOnce(&mut Config)) {
         f(&mut self.cfg);
         self.tell(Cmd::Configure(self.cfg.clone()));
     }
@@ -38,6 +44,8 @@ pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
     let page = col().w_full().max_w(760.0).px(32.0).pb(36.0).gap(28.0);
     let page = if s.help {
         page.child(crate::help::view(k))
+    } else if s.shortcuts.open {
+        page.child(crate::shortcut_page::view(s, k))
     } else {
         page.child(stage(s)).child(status(s, k)).child(settings(s, k, &mut layer))
     };
@@ -47,7 +55,7 @@ pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
         .fill(*CANVAS)
         .child(
             col()
-                .key(if s.help { "help-page" } else { "page" })
+                .key(if s.help { "help-page" } else { s.shortcuts.key() })
                 .w_full()
                 .h(0.0)
                 .grow(1.0)
@@ -228,7 +236,14 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             a.tell(Cmd::StartWithWindows(on));
         })))
         .child(divider())
+        .child(setting("Your shortcuts", &shortcut_note(s), Button::new("Set up").variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(crate::shortcut_page::show).build(k).key("shortcuts-open")))
+        .child(divider())
         .child(setting("Controller", keys, row().gap(18.0).child(shortcut("Keyboard", "Y")).child(shortcut("Desktop", "Xbox A")).child(shortcut("Big Picture", "LB Y")).child(shortcut("Switch sound", "Xbox X"))))
+}
+
+fn shortcut_note(s: &App) -> String {
+    let names: Vec<&str> = s.cfg.shortcuts.iter().map(|s| s.name.as_str()).collect();
+    if names.is_empty() { "Open a program or do something with Xbox and another button.".into() } else { names.join(", ") }
 }
 
 fn divider() -> El {
@@ -334,6 +349,19 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("help", |a| {
         example(a);
         a.help = true;
+    }),
+    ("shortcuts", |a| {
+        example(a);
+        crate::shortcut_page::example(a);
+    }),
+    ("shortcuts-empty", |a| {
+        example(a);
+        a.shortcuts.open = true;
+    }),
+    ("shortcut-new", |a| {
+        example(a);
+        crate::shortcut_page::example(a);
+        crate::shortcut_page::example_new(a);
     }),
     ("menu", |a| {
         example(a);

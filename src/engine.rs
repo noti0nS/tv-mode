@@ -1,6 +1,8 @@
 //! The background half: one thread that watches for Big Picture and does the switching.
 use crate::config::{self, BEFORE, Before, Config, SETTINGS, Sound};
+use crate::shortcuts::{self, Action, Button, Task};
 use crate::sys::{self, Screen};
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
@@ -14,6 +16,8 @@ pub enum Cmd {
     SwitchDesktop,
     Keyboard,
     StartWithWindows(bool),
+    /// One of your own shortcuts.
+    Run(Button),
     Quit,
 }
 
@@ -120,6 +124,7 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
         e.guess();
     }
     (e.out)(Out::Config(e.cfg.clone()));
+    shortcuts::WANTED.store(!e.cfg.shortcuts.is_empty(), SeqCst);
 
     let mut free = claim_keys([false; 4]);
     e.snap.shortcuts_taken = free.contains(&false);
@@ -223,6 +228,7 @@ impl<F: Fn(Out)> Engine<F> {
         match cmd {
             Cmd::Configure(c) => {
                 self.cfg = c;
+                shortcuts::WANTED.store(!self.cfg.shortcuts.is_empty(), SeqCst);
                 let r = config::save(SETTINGS, &self.cfg);
                 self.keep(r);
             }
@@ -259,6 +265,14 @@ impl<F: Fn(Out)> Engine<F> {
                 None => (self.out)(Out::Toast("Big Picture is not open".into())),
             },
             Cmd::Keyboard => crate::keyboard::toggle(),
+            Cmd::Run(button) => {
+                let Some(s) = self.cfg.shortcuts.iter().find(|s| s.button == button).cloned() else { return };
+                match s.action {
+                    Action::Do(Task::BigPicture) => self.handle(Cmd::Start),
+                    Action::Do(Task::Keyboard) => self.handle(Cmd::Keyboard),
+                    _ => shortcuts::run(&s),
+                }
+            }
             Cmd::Quit => {}
         }
     }

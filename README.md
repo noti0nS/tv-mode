@@ -41,12 +41,24 @@ On the desktop:
 
 The app's **Controller help** screen lists every button. On a keyboard: Ctrl+Alt+F5 keyboard, F6 desktop, F7 Big Picture, F8 sound.
 
-Steam has to be running for the controller buttons to work, because they come from Steam Input.
+Steam has to be running for the buttons above to work, because they come from Steam Input.
+
+### Your own shortcuts
+
+In the app, **Your shortcuts**, **Set up**. Seven combinations are yours: Xbox with the D-pad (up, down, left, right), B, LT, or a press of the right stick. Each one can:
+
+- open any program in the Start menu
+- do something: capture part of the screen, show the desktop, close the window in front, Task Manager, play or pause, mute, lock, sleep
+- press keys, such as Ctrl+Shift+S
+- open a file, a folder, a site or a Steam game (`steam://rungameid/620`)
+
+They work everywhere, and changing them does not touch Steam. If you never changed Steam's own Xbox-button layout, Steam also uses some of these: holding Xbox + B closes the game, LT is the magnifier, and the D-pad controls recording.
 
 ## If something is wrong
 
 - **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
 - **Buttons do nothing**: check that Steam is running, then run `Apply-SteamLayout.ps1` again.
+- **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Run `Apply-SteamLayout.ps1` again.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
 - **Big Picture stays on the monitor**: click the screen that is your TV in the app, and keep **Switch automatically** on.
 
@@ -77,6 +89,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/sys.rs`: screens, sound, the Big Picture window, start with Windows
 - `src/keyboard.rs`: the floating controller keyboard
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window
+- `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
 - `src/note.rs`: the short note shown when the sound changes
 - `steam/`: the controller buttons; `tools/`: the installer and the release package
 

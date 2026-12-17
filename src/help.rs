@@ -22,6 +22,7 @@ const MODES: &[Mode] = &[
             ("Xbox + Menu", "Switch to the last window"),
             ("Xbox + View", "Steam's own keyboard"),
             ("Xbox + Y", "Turn the controller off"),
+            ("Your shortcuts", "Xbox + D-pad, B, LT or a right stick press. Choose what they do in the settings"),
         ],
     },
     Mode {

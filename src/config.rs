@@ -1,5 +1,6 @@
 //! Settings and the saved "before" state, kept as JSON beside the program.
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use crate::shortcuts::Shortcut;
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +23,14 @@ pub struct Config {
     pub tv: String,
     pub tv_audio: String,
     pub headset_audio: String,
+    #[serde(deserialize_with = "readable")]
+    pub shortcuts: Vec<Shortcut>,
+}
+
+/// Leaves out a shortcut that cannot be read, so it does not cost the other settings.
+fn readable<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Shortcut>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 impl Default for Config {
@@ -34,6 +43,7 @@ impl Default for Config {
             tv: String::new(),
             tv_audio: String::new(),
             headset_audio: String::new(),
+            shortcuts: Vec::new(),
         }
     }
 }
@@ -66,4 +76,20 @@ pub fn save<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
 
 pub fn remove(name: &str) {
     let _ = std::fs::remove_file(file(name));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shortcuts::{Action, Button, Task};
+
+    #[test]
+    fn shortcuts_are_kept_and_a_bad_one_is_left_out() {
+        let old: Config = serde_json::from_str(r#"{"tv":"X"}"#).unwrap();
+        assert!(old.shortcuts.is_empty());
+        let mixed = r#"{"tv":"X","shortcuts":[{"button":"Nope","name":"a","action":{"Open":"b"}},{"button":"Up","name":"Lock","action":{"Do":"Lock"}}]}"#;
+        let c: Config = serde_json::from_str(mixed).unwrap();
+        assert_eq!(c.shortcuts, [Shortcut { button: Button::Up, name: "Lock".into(), action: Action::Do(Task::Lock) }]);
+        assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+    }
 }
