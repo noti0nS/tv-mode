@@ -1,0 +1,601 @@
+//! The floating keyboard for a controller. Each stick points at a key on its own half and the
+//! trigger on that side types it, so both thumbs stay where they are.
+//!
+//! It never takes focus: text goes to whatever window was in front. Steam also turns the controller
+//! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
+use crate::{note, sys};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Input::XboxController::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{Result, w};
+
+static OPEN: AtomicBool = AtomicBool::new(false);
+static CLOSE: AtomicBool = AtomicBool::new(false);
+/// Marks the keys we send, so our own hook lets them through.
+const OURS: usize = 0x7476_6d64;
+
+/// Opens the keyboard, or closes it when it is open.
+pub fn toggle() {
+    if OPEN.swap(true, SeqCst) {
+        CLOSE.store(true, SeqCst);
+        return;
+    }
+    CLOSE.store(false, SeqCst);
+    std::thread::spawn(|| {
+        if sys::big_picture().is_some_and(|h| unsafe { GetForegroundWindow() } == h) {
+            note::show("Use Steam's keyboard in Big Picture".into());
+        } else if let Some(pad) = read_pad() {
+            if unsafe { run(pad) }.is_err() {
+                note::show("The keyboard could not open".into());
+            }
+        } else {
+            note::show("Turn on your controller first".into());
+        }
+        OPEN.store(false, SeqCst);
+    });
+}
+
+// ---------- Keys ----------
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Layer {
+    Letters,
+    Symbols,
+    Accents,
+}
+
+/// Five columns on each half; the middle key of each half is where a resting stick points.
+fn rows(layer: Layer) -> [&'static str; 3] {
+    match layer {
+        Layer::Letters => ["qwertyuiop", "asdfghjkl'", "zxcvbnm,.?"],
+        Layer::Symbols => ["1234567890", "@#$%&-_()/", "+=*\\|:;!\"~"],
+        Layer::Accents => ["áàâãäóòôõö", "éèêëçúùûüñ", "íìîïºª€£¿¡"],
+    }
+}
+
+fn key(layer: Layer, shift: bool, side: usize, at: (usize, usize)) -> char {
+    let c = rows(layer)[at.1].chars().nth(side * 5 + at.0).unwrap_or(' ');
+    if shift { c.to_uppercase().next().unwrap_or(c) } else { c }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shift {
+    Off,
+    Once,
+    Lock,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Pad {
+    buttons: u16,
+    triggers: [bool; 2],
+    sticks: [(f32, f32); 2],
+}
+
+fn read_pad() -> Option<Pad> {
+    // `TV_MODE_TEST_PAD` names a file standing in for the controller: buttons lt rt lx ly rx ry.
+    if let Ok(path) = std::env::var("TV_MODE_TEST_PAD") {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let v: Vec<f32> = text.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+        let at = |i: usize| v.get(i).copied().unwrap_or(0.0);
+        return Some(Pad { buttons: at(0) as u16, triggers: [at(1) > 0.3, at(2) > 0.3], sticks: [(at(3), at(4)), (at(5), at(6))] });
+    }
+    (0..4).find_map(|i| {
+        let mut s = XINPUT_STATE::default();
+        if unsafe { XInputGetState(i, &mut s) } != 0 {
+            return None;
+        }
+        let g = s.Gamepad;
+        let f = |v: i16| f32::from(v) / 32767.0;
+        Some(Pad {
+            buttons: g.wButtons.0,
+            triggers: [g.bLeftTrigger > 70, g.bRightTrigger > 70],
+            sticks: [(f(g.sThumbLX), f(g.sThumbLY)), (f(g.sThumbRX), f(g.sThumbRY))],
+        })
+    })
+}
+
+/// The key a stick points at. `was` is the current key, which holds on a little past its edge so
+/// the choice does not flicker.
+fn aim((x, y): (f32, f32), was: (usize, usize)) -> (usize, usize) {
+    let r = x.hypot(y).min(1.0);
+    if r < 0.22 {
+        return (2, 1);
+    }
+    // Sticks move in a circle and the keys fill a rectangle: stretch it so corners are reachable.
+    let stretch = r / x.abs().max(y.abs());
+    let (x, y) = (x / x.hypot(y) * r * stretch.min(1.42), y / x.hypot(y) * r * stretch.min(1.42));
+    let step = |v: f32, edges: &[f32], was: usize| {
+        let at = edges.iter().filter(|e| v > **e).count();
+        match (at, was) {
+            (a, w) if a == w + 1 && v < edges[w] + 0.06 => w,
+            (a, w) if a + 1 == w && v > edges[a] - 0.06 => w,
+            (a, _) => a,
+        }
+    };
+    (step(x, &[-0.78, -0.28, 0.28, 0.78], was.0), step(-y, &[-0.42, 0.42], was.1))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Act {
+    Type(char),
+    Press(VIRTUAL_KEY),
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct State {
+    layer: Layer,
+    shift: Shift,
+    at: [(usize, usize); 2],
+    /// Triggers held down, to show the key pressed.
+    down: [bool; 2],
+}
+
+/// Buttons that send a key, and repeat it while held.
+const REPEAT: [(XINPUT_GAMEPAD_BUTTON_FLAGS, VIRTUAL_KEY); 8] = [
+    (XINPUT_GAMEPAD_A, VK_SPACE),
+    (XINPUT_GAMEPAD_X, VK_BACK),
+    (XINPUT_GAMEPAD_START, VK_RETURN),
+    (XINPUT_GAMEPAD_BACK, VK_TAB),
+    (XINPUT_GAMEPAD_DPAD_LEFT, VK_LEFT),
+    (XINPUT_GAMEPAD_DPAD_RIGHT, VK_RIGHT),
+    (XINPUT_GAMEPAD_DPAD_UP, VK_UP),
+    (XINPUT_GAMEPAD_DPAD_DOWN, VK_DOWN),
+];
+const FIRST_REPEAT: Duration = Duration::from_millis(420);
+const NEXT_REPEAT: Duration = Duration::from_millis(55);
+
+struct Keys {
+    state: State,
+    was: Pad,
+    held: Option<(u16, VIRTUAL_KEY, Instant)>,
+}
+
+impl Keys {
+    /// Anything already held (like the button that opened us) counts only after it is let go.
+    fn new(pad: Pad) -> Self {
+        let state = State { layer: Layer::Letters, shift: Shift::Off, at: [(2, 1); 2], down: [false; 2] };
+        Keys { state, was: pad, held: None }
+    }
+
+    fn step(&mut self, pad: Pad, now: Instant) -> Vec<Act> {
+        let mut acts = Vec::new();
+        let was = std::mem::replace(&mut self.was, pad);
+        let s = &mut self.state;
+        let pressed = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| pad.buttons & b.0 != 0 && was.buttons & b.0 == 0;
+
+        for (button, layer) in [(XINPUT_GAMEPAD_LEFT_SHOULDER, Layer::Accents), (XINPUT_GAMEPAD_RIGHT_SHOULDER, Layer::Symbols)] {
+            if pressed(button) {
+                s.layer = if s.layer == layer { Layer::Letters } else { layer };
+            }
+        }
+        if pressed(XINPUT_GAMEPAD_Y) {
+            s.shift = match s.shift {
+                Shift::Off => Shift::Once,
+                Shift::Once => Shift::Lock,
+                Shift::Lock => Shift::Off,
+            };
+        }
+        for side in 0..2 {
+            // A pulled trigger tends to nudge the stick: hold the key until it is let go.
+            if !(pad.triggers[side] && was.triggers[side]) {
+                s.at[side] = aim(pad.sticks[side], s.at[side]);
+            }
+            s.down[side] = pad.triggers[side];
+            if pad.triggers[side] && !was.triggers[side] {
+                acts.push(Act::Type(key(s.layer, s.shift != Shift::Off, side, s.at[side])));
+                if s.shift == Shift::Once {
+                    s.shift = Shift::Off;
+                }
+            }
+        }
+        for (button, vk) in REPEAT {
+            if pressed(button) {
+                acts.push(Act::Press(vk));
+                self.held = Some((button.0, vk, now + FIRST_REPEAT));
+            }
+        }
+        if let Some((button, vk, at)) = self.held {
+            if pad.buttons & button == 0 {
+                self.held = None;
+            } else if now >= at {
+                acts.push(Act::Press(vk));
+                self.held = Some((button, vk, now + NEXT_REPEAT));
+            }
+        }
+        // On release, so Steam's own use of B is over before we stop blocking it.
+        if was.buttons & XINPUT_GAMEPAD_B.0 != 0 && pad.buttons & XINPUT_GAMEPAD_B.0 == 0 {
+            acts.push(Act::Close);
+        }
+        acts
+    }
+}
+
+fn send(act: Act) {
+    let input = |vk: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: OURS } },
+    };
+    let mut all = Vec::new();
+    match act {
+        Act::Type(c) => {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                all.push(input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE));
+                all.push(input(VIRTUAL_KEY(0), *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+        }
+        Act::Press(vk) => {
+            let arrow = [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN].contains(&vk);
+            let extra = if arrow { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
+            all.push(input(vk, 0, extra));
+            all.push(input(vk, 0, extra | KEYEVENTF_KEYUP));
+        }
+        Act::Close => {}
+    }
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
+
+// ---------- Keeping Steam's mouse and keys out ----------
+
+/// Drops made-up key presses that are not ours. Releases pass, so no key is left stuck down.
+unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 {
+            let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+            let made_up = k.flags.contains(LLKHF_INJECTED) && k.dwExtraInfo != OURS;
+            if made_up && !k.flags.contains(LLKHF_UP) {
+                return LRESULT(1);
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+}
+
+unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 {
+            let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
+            let up = [WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP].contains(&(wp.0 as u32));
+            if m.flags & LLMHF_INJECTED != 0 && !up {
+                return LRESULT(1);
+            }
+        }
+        CallNextHookEx(None, code, wp, lp)
+    }
+}
+
+struct Hooks(Vec<HHOOK>);
+
+impl Hooks {
+    unsafe fn new() -> Result<Self> {
+        unsafe {
+            let mut h = Hooks(Vec::new());
+            h.0.push(SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0)?);
+            h.0.push(SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)?);
+            Ok(h)
+        }
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            let _ = unsafe { UnhookWindowsHookEx(*h) };
+        }
+    }
+}
+
+// ---------- The window ----------
+
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe { DefWindowProcW(h, msg, wp, lp) }
+}
+
+fn pump() {
+    let mut m = MSG::default();
+    while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+        unsafe { DispatchMessageW(&m) };
+    }
+}
+
+unsafe fn run(pad: Pad) -> Result<()> {
+    unsafe {
+        let mut view = View::new()?;
+        let mut keys = Keys::new(pad);
+        view.draw(&keys.state)?;
+        let _ = ShowWindow(view.window, SW_SHOWNOACTIVATE);
+        let _hooks = Hooks::new()?;
+        let mut missing: Option<Instant> = None;
+        'open: while !CLOSE.load(SeqCst) {
+            MsgWaitForMultipleObjects(None, false, 8, QS_ALLINPUT);
+            pump();
+            let Some(pad) = read_pad() else {
+                // A controller that switched itself off would leave the keyboard stuck open.
+                if missing.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
+                    break;
+                }
+                continue;
+            };
+            missing = None;
+            let before = keys.state;
+            for act in keys.step(pad, Instant::now()) {
+                if act == Act::Close {
+                    break 'open;
+                }
+                send(act);
+            }
+            if keys.state != before {
+                view.draw(&keys.state)?;
+            }
+        }
+        let _ = ShowWindow(view.window, SW_HIDE);
+        // Steam reads the same buttons a moment apart: keep blocking until it is done with B.
+        let until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < until {
+            MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
+            pump();
+        }
+        Ok(())
+    }
+}
+
+const WIDTH: f32 = 1060.0;
+const HEIGHT: f32 = 344.0;
+const PAD: f32 = 24.0;
+const GAP: f32 = 8.0;
+/// Between the halves.
+const SPLIT: f32 = 44.0;
+const KEY_H: f32 = 66.0;
+
+struct View {
+    window: HWND,
+    dc: HDC,
+    bitmap: HBITMAP,
+    target: ID2D1DCRenderTarget,
+    key_font: IDWriteTextFormat,
+    small: IDWriteTextFormat,
+    small_left: IDWriteTextFormat,
+    size: SIZE,
+    origin: POINT,
+    scale: f32,
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.window);
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap.into());
+        }
+    }
+}
+
+fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    let f = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
+    D2D1_COLOR_F { r: f(16), g: f(8), b: f(0), a }
+}
+const AMBER: u32 = 0xffb45c;
+const INK: u32 = 0xededef;
+const DARK: u32 = 0x1a1108;
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+impl View {
+    unsafe fn new() -> Result<Self> {
+        unsafe {
+            // Low on the screen that has the window being typed in.
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(monitor, &mut info);
+            let area = info.rcWork;
+            let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+            let scale = (ah / 1040.0).min(aw * 0.94 / WIDTH);
+            let size = SIZE { cx: (WIDTH * scale) as i32, cy: (HEIGHT * scale) as i32 };
+            let origin = POINT {
+                x: area.left + (area.right - area.left - size.cx) / 2,
+                y: area.bottom - size.cy - (28.0 * scale) as i32,
+            };
+
+            let class = w!("TVModeKeyboard");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
+            let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            let window = CreateWindowExW(style, class, w!("TV Mode keyboard"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
+
+            let dc = CreateCompatibleDC(None);
+            let header = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size.cx,
+                    biHeight: -size.cy,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(None, &header, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            SelectObject(dc, bitmap.into());
+
+            // Drawn by the processor: it changes only when a stick moves to another key.
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0 * scale,
+                dpiY: 96.0 * scale,
+                ..Default::default()
+            })?;
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let font = |size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT| -> Result<IDWriteTextFormat> {
+                let f = write.CreateTextFormat(w!("Segoe UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                f.SetTextAlignment(align)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                Ok(f)
+            };
+            let key_font = font(27.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let small = font(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let small_left = font(15.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            Ok(View { window, dc, bitmap, target, key_font, small, small_left, size, origin, scale })
+        }
+    }
+
+    unsafe fn fill(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) -> Result<()> {
+        unsafe {
+            let b = self.target.CreateSolidColorBrush(&c, None)?;
+            self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b);
+            Ok(())
+        }
+    }
+
+    unsafe fn outline(&self, r: D2D_RECT_F, radius: f32, c: D2D1_COLOR_F) -> Result<()> {
+        unsafe {
+            let b = self.target.CreateSolidColorBrush(&c, None)?;
+            self.target.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }, &b, 1.0, None);
+            Ok(())
+        }
+    }
+
+    unsafe fn text(&self, s: &str, font: &IDWriteTextFormat, r: D2D_RECT_F, c: D2D1_COLOR_F) -> Result<()> {
+        unsafe {
+            let b = self.target.CreateSolidColorBrush(&c, None)?;
+            let s: Vec<u16> = s.encode_utf16().collect();
+            self.target.DrawText(&s, font, &r, &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            Ok(())
+        }
+    }
+
+    unsafe fn draw(&mut self, s: &State) -> Result<()> {
+        unsafe {
+            let all = RECT { left: 0, top: 0, right: self.size.cx, bottom: self.size.cy };
+            self.target.BindDC(self.dc, &all)?;
+            self.target.BeginDraw();
+            self.target.Clear(None);
+            let panel = rect(0.5, 0.5, self.size.cx as f32 / self.scale - 1.0, self.size.cy as f32 / self.scale - 1.0);
+            self.fill(panel, 26.0, rgba(0x111113, 1.0))?;
+            self.outline(panel, 26.0, rgba(0xffffff, 0.12))?;
+
+            let key_w = (WIDTH - PAD * 2.0 - SPLIT - GAP * 8.0) / 10.0;
+            let half = key_w * 5.0 + GAP * 4.0;
+            let shift = s.shift != Shift::Off;
+            for side in 0..2 {
+                let left = PAD + side as f32 * (half + SPLIT);
+                for row in 0..3 {
+                    for col in 0..5 {
+                        let r = rect(left + col as f32 * (key_w + GAP), PAD + row as f32 * (KEY_H + GAP), key_w, KEY_H);
+                        let here = s.at[side] == (col, row);
+                        let (bg, ink) = match (here, s.down[side]) {
+                            (true, true) => (rgba(0xffffff, 1.0), rgba(DARK, 1.0)),
+                            (true, false) => (rgba(AMBER, 1.0), rgba(DARK, 1.0)),
+                            _ => (rgba(0xffffff, 0.06), rgba(INK, 1.0)),
+                        };
+                        self.fill(r, 14.0, bg)?;
+                        self.text(&key(s.layer, shift, side, (col, row)).to_string(), &self.key_font, r, ink)?;
+                    }
+                }
+            }
+
+            let hints = [
+                ("LT RT", "Type", false),
+                ("A", "Space", false),
+                ("X", "Delete", false),
+                ("Y", if s.shift == Shift::Lock { "Caps" } else { "Shift" }, shift),
+                ("LB", "Accents", s.layer == Layer::Accents),
+                ("RB", "123", s.layer == Layer::Symbols),
+                ("\u{2630}", "Enter", false),
+                ("B", "Close", false),
+            ];
+            let cell = (WIDTH - PAD * 2.0) / hints.len() as f32;
+            let top = PAD + 3.0 * (KEY_H + GAP) + 24.0;
+            for (i, (button, what, on)) in hints.into_iter().enumerate() {
+                let w = match button.chars().count() {
+                    1 => 28.0,
+                    2 => 36.0,
+                    _ => 58.0,
+                };
+                let pill = rect(PAD + i as f32 * cell + 4.0, top, w, 28.0);
+                self.fill(pill, 14.0, if on { rgba(AMBER, 1.0) } else { rgba(0xffffff, 0.12) })?;
+                self.text(button, &self.small, pill, if on { rgba(DARK, 1.0) } else { rgba(INK, 1.0) })?;
+                self.text(what, &self.small_left, rect(pill.right + 9.0, top, cell, 28.0), if on { rgba(AMBER, 1.0) } else { rgba(0xa9a9b0, 1.0) })?;
+            }
+            self.target.EndDraw(None, None)?;
+
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            UpdateLayeredWindow(self.window, None, Some(&self.origin), Some(&self.size), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_can_be_aimed_at() {
+        for (name, round) in [("square", false), ("round", true)] {
+            let mut hit = std::collections::HashSet::new();
+            for i in -20..=20 {
+                for j in -20..=20 {
+                    let (x, y) = (i as f32 / 20.0, j as f32 / 20.0);
+                    if !round || x.hypot(y) <= 1.0 {
+                        hit.insert(aim((x, y), (2, 1)));
+                    }
+                }
+            }
+            assert_eq!(hit.len(), 15, "{name} stick");
+        }
+        assert_eq!(aim((0.0, 0.0), (0, 0)), (2, 1));
+        assert_eq!(aim((-0.71, 0.71), (2, 1)), (0, 0));
+        assert_eq!(aim((1.0, 0.0), (2, 1)), (4, 1));
+    }
+
+    #[test]
+    fn every_layer_is_full() {
+        for l in [Layer::Letters, Layer::Symbols, Layer::Accents] {
+            assert!(rows(l).iter().all(|r| r.chars().count() == 10), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn types_shifts_repeats_and_closes() {
+        let (t, rest) = (Instant::now(), Pad::default());
+        let button = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| Pad { buttons: b.0, ..rest };
+        // Opened with Y still held: that press is not a shift.
+        let mut k = Keys::new(button(XINPUT_GAMEPAD_Y));
+        assert!(k.step(button(XINPUT_GAMEPAD_Y), t).is_empty());
+        k.step(rest, t);
+        assert_eq!(k.state.shift, Shift::Off);
+
+        k.step(button(XINPUT_GAMEPAD_Y), t);
+        k.step(rest, t);
+        let left = Pad { triggers: [true, false], sticks: [(-1.0, 0.0), (0.0, 0.0)], ..rest };
+        assert_eq!(k.step(left, t), [Act::Type('A')]);
+        assert!(k.step(left, t).is_empty());
+        k.step(rest, t);
+        assert_eq!(k.step(Pad { triggers: [false, true], ..rest }, t), [Act::Type('k')]);
+        k.step(rest, t);
+
+        let x = button(XINPUT_GAMEPAD_X);
+        assert_eq!(k.step(x, t), [Act::Press(VK_BACK)]);
+        assert!(k.step(x, t + Duration::from_millis(100)).is_empty());
+        assert_eq!(k.step(x, t + Duration::from_millis(450)), [Act::Press(VK_BACK)]);
+        k.step(rest, t);
+
+        assert!(k.step(button(XINPUT_GAMEPAD_B), t).is_empty());
+        assert_eq!(k.step(rest, t), [Act::Close]);
+    }
+}
