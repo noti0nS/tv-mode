@@ -26,13 +26,13 @@ pub enum Layout {
     Unknown,
     NoSteam,
     NoAccount,
-    /// One for each of `KINDS`, in order.
-    Found([Part; 2]),
+    /// One for each of `KINDS`, in order, and the controllers that have a layout of their own.
+    Found([Part; 2], Vec<String>),
 }
 
 impl Layout {
     pub fn ready(&self) -> bool {
-        matches!(self, Layout::Found(p) if p.iter().all(|p| *p == Part::Ready))
+        matches!(self, Layout::Found(p, own) if p.iter().all(|p| *p == Part::Ready) && own.is_empty())
     }
 }
 
@@ -40,7 +40,40 @@ pub fn layout() -> Layout {
     let Some(steam) = steam_dir() else { return Layout::NoSteam };
     let Some(account) = account(&steam) else { return Layout::NoAccount };
     let cfg = steam.join("steamapps\\common\\Steam Controller Configs").join(account.to_string()).join("config");
-    Layout::Found(KINDS.map(|(kind, _)| part(&cfg, kind)))
+    Layout::Found(KINDS.map(|(kind, _)| part(&cfg, kind)), own_layouts(&cfg))
+}
+
+/// Controllers with a desktop or Xbox button layout made for that one controller. Steam uses it
+/// in place of the one for its kind, which is where TV Mode's is.
+fn own_layouts(cfg: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(cfg)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let id = file.strip_prefix("configset_")?.strip_suffix(".vdf")?;
+            if id.starts_with("controller_") {
+                return None;
+            }
+            let set = std::fs::read_to_string(e.path()).ok()?;
+            if !set.contains(&format!("\"{DESKTOP}\"")) && !set.contains(&format!("\"{CHORDS}\"")) {
+                return None;
+            }
+            let prefs = std::fs::read_to_string(cfg.join(format!("preferences_{id}.vdf"))).unwrap_or_default();
+            Some(value(&prefs, "name").unwrap_or_else(|| format!("a controller ({id})")))
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The text after `"key"` in a VDF file.
+fn value(vdf: &str, key: &str) -> Option<String> {
+    let words: Vec<&str> = vdf.split('"').skip(1).step_by(2).collect();
+    let i = words.iter().position(|w| w.eq_ignore_ascii_case(key))?;
+    words.get(i + 1).filter(|v| !v.is_empty()).map(|v| v.to_string())
 }
 
 fn part(cfg: &Path, kind: &str) -> Part {
@@ -171,6 +204,22 @@ mod tests {
         assert_eq!(part(&dir, "controller_xboxone"), Part::Missing);
         std::fs::write(dir.join(CHORDS).join("controller_xbox360.vdf"), "key_press F6, Big Picture or desktop").unwrap();
         assert_eq!(part(&dir, "controller_xbox360"), Part::Old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_layout_for_one_controller_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("tv-mode-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = "\"controller_config\"\n{\n}\n";
+        std::fs::write(dir.join("configset_45e-b13-19deb978.vdf"), empty).unwrap();
+        std::fs::write(dir.join("configset_controller_xboxone.vdf"), "\"controller_config\" { \"443510\" { \"autosave\" \"1\" } }").unwrap();
+        assert!(own_layouts(&dir).is_empty());
+        std::fs::write(dir.join("configset_45e-b12-19deb978.vdf"), "\"controller_config\" { \"443510\" { \"template\" \"x.vdf\" } }").unwrap();
+        std::fs::write(dir.join("preferences_45e-b12-19deb978.vdf"), "\"ControllerPersonalization\" { \"name\" \"Xbox Series X Controller\" }").unwrap();
+        std::fs::write(dir.join("configset_810-1-19deb978.vdf"), "\"controller_config\" { \"413080\" { \"autosave\" \"1\" } }").unwrap();
+        assert_eq!(own_layouts(&dir), ["Xbox Series X Controller", "a controller (810-1-19deb978)"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

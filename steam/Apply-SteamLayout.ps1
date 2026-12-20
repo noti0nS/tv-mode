@@ -224,6 +224,17 @@ function Get-Chords([string]$type) {
 $chords = @{}
 if (-not $Undo) { foreach ($t in $types) { $chords[$t] = Get-Chords $t } }
 
+# A layout saved for one controller (configset_<vendor>-<product>-<id>.vdf) is used in place of
+# the one for its kind. Taking its desktop and Xbox button entries out lets TV Mode's apply.
+function Remove-Own([string]$text) {
+    foreach ($app in '413080', '443510') { $text = [regex]::Replace($text, "\s*`"$app`"\s*\{[^{}]*\}", '') }
+    $text
+}
+function Get-OwnConfigsets {
+    Get-ChildItem $cfg -Filter 'configset_*.vdf' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike 'configset_controller_*' -and [IO.File]::ReadAllText($_.FullName) -match '"(413080|443510)"' }
+}
+
 function Set-Autosave([string]$text, [string]$app) {
     $entry = "`"$app`"`n`t{`n`t`t`"autosave`"`t`t`"1`"`n`t}"
     $old = "`"$app`"\s*\{[^{}]*\}"
@@ -238,6 +249,7 @@ if ($OutDir) {
         [IO.File]::WriteAllText("$OutDir\chords_$t.vdf", $chords[$t], $utf8)
         [IO.File]::WriteAllText("$OutDir\configset_$t.vdf", (Set-Autosave (Set-Autosave (Get-Configset $t) '413080') '443510'), $utf8)
     }
+    foreach ($f in Get-OwnConfigsets) { [IO.File]::WriteAllText("$OutDir\$($f.Name)", (Remove-Own ([IO.File]::ReadAllText($f.FullName))), $utf8) }
     return
 }
 
@@ -279,6 +291,11 @@ try {
             [IO.File]::WriteAllText("$cfg\413080\$t.vdf", (Get-Layout $t), $utf8)
             [IO.File]::WriteAllText("$cfg\443510\$t.vdf", $chords[$t], $utf8)
             [IO.File]::WriteAllText("$cfg\configset_$t.vdf", (Set-Autosave (Set-Autosave $text '413080') '443510'), $utf8)
+        }
+        foreach ($f in Get-OwnConfigsets) {
+            $text = [IO.File]::ReadAllText($f.FullName)
+            [IO.File]::WriteAllText("$to\$($f.Name)", $text, $utf8)
+            [IO.File]::WriteAllText($f.FullName, (Remove-Own $text), $utf8)
         }
         "Layout installed. Backup: $to"
     }

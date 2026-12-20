@@ -150,11 +150,14 @@ fn devices() -> String {
 /// Whether the controller layout is in Steam, as JSON: `ready`, `old` or `missing` for each kind.
 fn layout() -> String {
     let all = match steam::layout() {
-        steam::Layout::Found(parts) => {
+        steam::Layout::Found(parts, own) => {
             let kinds = steam::KINDS.iter().zip(parts).map(|((kind, _), p)| {
                 (kind.to_string(), serde_json::json!(format!("{p:?}").to_lowercase()))
             });
-            serde_json::Value::Object(kinds.collect())
+            let mut all: serde_json::Map<_, _> = kinds.collect();
+            // Steam uses these controllers' own layouts in place of TV Mode's.
+            all.insert("own_layouts".into(), serde_json::json!(own));
+            serde_json::Value::Object(all)
         }
         other => serde_json::json!({ "problem": format!("{other:?}") }),
     };

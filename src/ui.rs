@@ -218,7 +218,7 @@ fn status(s: &App, k: &Kit) -> El {
         .child(text(line).font(body()).color(*INK_2));
     if let Some(p) = &sn.problem {
         c = c.child(text(p.clone()).key("problem").role("alert").font(label()).color(*GLOW));
-    } else if matches!(sn.layout, Layout::Found(_) | Layout::NoAccount) && !sn.layout.ready() {
+    } else if matches!(sn.layout, Layout::Found(..) | Layout::NoAccount) && !sn.layout.ready() {
         let line = "The controller cannot run the desktop until its layout is in Steam. Install it below.";
         c = c.child(text(line).key("layout-alert").role("alert").font(label()).color(*GLOW));
     }
@@ -281,7 +281,7 @@ fn layout_setting(s: &App, k: &Kit) -> El {
     let install = |label: &str| button(label, "layout-install", ButtonVariant::Outline, |a| a.layout_step = LayoutStep::Confirm);
     let kinds = |want: Part| -> Vec<&str> {
         match &s.snap.layout {
-            Layout::Found(p) => steam::KINDS.iter().zip(p).filter(|(_, p)| **p == want).map(|(k, _)| k.1).collect(),
+            Layout::Found(p, _) => steam::KINDS.iter().zip(p).filter(|(_, p)| **p == want).map(|(k, _)| k.1).collect(),
             _ => Vec::new(),
         }
     };
@@ -300,6 +300,11 @@ fn layout_setting(s: &App, k: &Kit) -> El {
         (_, Layout::Unknown) => ("Checking Steam.".to_string(), false, el()),
         (_, Layout::NoSteam) => ("Steam was not found on this PC.".to_string(), true, el()),
         (_, Layout::NoAccount) => ("Sign in to Steam once, then install it here.".to_string(), true, el()),
+        (_, Layout::Found(_, own)) if !own.is_empty() && missing.is_empty() => (
+            format!("{} has a layout of its own in Steam, used in place of TV Mode's, so Xbox + A does something else.", own.join(" and ")),
+            true,
+            install("Install"),
+        ),
         (_, l) if l.ready() => ("Installed for Xbox 360, Xbox One and Series controllers.".to_string(), false, ready_mark()),
         _ if !missing.is_empty() => (
             format!("Missing for {} controllers, so they cannot run the desktop.", missing.join(" and ")),
@@ -491,7 +496,7 @@ fn example(a: &mut App) {
         screens: vec![s("AUS258A", "VG259Q5A", 0, 0, 1920, 1080), s("XXX8000", "Smart TV Pro", 1920, -360, 2560, 1440)],
         outputs: vec![tv.into(), headset.into(), "VG259Q5A (AMD High Definition Audio Device)".into()],
         output: Some(headset.into()),
-        layout: Layout::Found([Part::Ready, Part::Ready]),
+        layout: Layout::Found([Part::Ready, Part::Ready], Vec::new()),
         update: Update::Current,
         ..Default::default()
     };
@@ -534,11 +539,15 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("layout-missing", |a| {
         example(a);
-        a.snap.layout = Layout::Found([Part::Ready, Part::Missing]);
+        a.snap.layout = Layout::Found([Part::Ready, Part::Missing], Vec::new());
+    }),
+    ("layout-own", |a| {
+        example(a);
+        a.snap.layout = Layout::Found([Part::Ready, Part::Ready], vec!["Xbox Series X Controller".into()]);
     }),
     ("layout-confirm", |a| {
         example(a);
-        a.snap.layout = Layout::Found([Part::Ready, Part::Missing]);
+        a.snap.layout = Layout::Found([Part::Ready, Part::Missing], Vec::new());
         a.layout_step = LayoutStep::Confirm;
     }),
     ("update-new", |a| {
