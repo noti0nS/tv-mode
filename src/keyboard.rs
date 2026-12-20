@@ -41,6 +41,13 @@ fn look() -> KeyboardLook {
     *LOOK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Moved or resized with the controller: it opens there from now on, and the settings keep it.
+fn remember(placed: KeyboardLook) {
+    let mut look = LOOK.lock().unwrap_or_else(|e| e.into_inner());
+    *look = KeyboardLook { opacity: look.opacity, ..placed }.sane();
+    *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(*look);
+}
+
 /// Where the controller put it, once, after it was moved or resized.
 pub fn take_moved() -> Option<KeyboardLook> {
     MOVED.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -449,7 +456,7 @@ unsafe fn run(pad: Pad) -> Result<()> {
                 match act {
                     Act::Close => break 'open,
                     Act::Adjust { dx, dy, grow } => redraw |= view.adjust(dx, dy, grow)?,
-                    Act::Placed => *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(view.look()),
+                    Act::Placed => remember(view.look()),
                     _ => send(act),
                 }
             }
@@ -458,7 +465,7 @@ unsafe fn run(pad: Pad) -> Result<()> {
             }
         }
         if keys.state.adjust {
-            *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(view.look());
+            remember(view.look());
         }
         let _ = ShowWindow(view.window, SW_HIDE);
         // Steam reads the same buttons a moment apart: keep blocking until it is done with B.
@@ -858,5 +865,14 @@ mod tests {
         assert_eq!(both.buttons, XBOX | XINPUT_GAMEPAD_A.0);
         assert_eq!(both.triggers, [true, false]);
         assert_eq!(both.sticks[0], (0.0, -0.9));
+    }
+
+    #[test]
+    fn a_new_place_is_used_the_next_time_it_opens() {
+        set_look(KeyboardLook { opacity: 70, size: 1.0, place: None });
+        remember(KeyboardLook { opacity: 100, size: 1.3, place: Some((0.4, 0.2)) });
+        assert_eq!(look(), KeyboardLook { opacity: 70, size: 1.3, place: Some((0.4, 0.2)) });
+        assert_eq!(take_moved(), Some(look()));
+        assert_eq!(take_moved(), None);
     }
 }
