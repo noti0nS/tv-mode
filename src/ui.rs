@@ -1,5 +1,6 @@
 use crate::config::{Config, Sound};
 use crate::engine::{Cmd, Snapshot, short};
+use crate::steam::{self, Layout, Part};
 use crate::sys::Screen;
 use crate::theme::*;
 use rune::{Color, Cx, El, ScrollSpec, Shadow, Tx, col, el, row, text};
@@ -18,11 +19,22 @@ pub struct App {
     pub help: bool,
     pub shortcuts: crate::shortcut_page::Page,
     pub later: Option<Arc<dyn Fn(Change) + Send + Sync>>,
+    pub layout_step: LayoutStep,
+}
+
+/// Installing the controller layout closes Steam, so it is asked for twice.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum LayoutStep {
+    #[default]
+    Idle,
+    Confirm,
+    Busy,
+    Failed(String),
 }
 
 impl App {
     pub fn new() -> Self {
-        Self { cfg: Config::default(), snap: Snapshot::default(), send: None, open_menu: None, help: false, shortcuts: Default::default(), later: None }
+        Self { cfg: Config::default(), snap: Snapshot::default(), send: None, open_menu: None, help: false, shortcuts: Default::default(), later: None, layout_step: LayoutStep::Idle }
     }
     pub fn tell(&self, c: Cmd) {
         if let Some(s) = &self.send {
@@ -196,6 +208,9 @@ fn status(s: &App, k: &Kit) -> El {
         .child(text(line).font(body()).color(*INK_2));
     if let Some(p) = &sn.problem {
         c = c.child(text(p.clone()).key("problem").role("alert").font(label()).color(*GLOW));
+    } else if matches!(sn.layout, Layout::Found(_) | Layout::NoAccount) && !sn.layout.ready() {
+        let line = "The controller cannot run the desktop until its layout is in Steam. Install it below.";
+        c = c.child(text(line).key("layout-alert").role("alert").font(label()).color(*GLOW));
     }
     c.child(el().h(6.0)).child(buttons)
 }
@@ -238,7 +253,74 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(divider())
         .child(setting("Your shortcuts", &shortcut_note(s), Button::new("Set up").variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(crate::shortcut_page::show).build(k).key("shortcuts-open")))
         .child(divider())
+        .child(layout_setting(s, k))
+        .child(divider())
         .child(setting("Controller", keys, row().gap(18.0).child(shortcut("Keyboard", "Y")).child(shortcut("Desktop", "Xbox A")).child(shortcut("Big Picture", "LB Y")).child(shortcut("Switch sound", "Xbox X"))))
+}
+
+fn layout_setting(s: &App, k: &Kit) -> El {
+    let button = |label: &str, key: &str, variant, f: fn(&mut App)| {
+        Button::new(label).variant(variant).control_size(ControlSize::Large).on_press(f).build(k).key(key.to_string())
+    };
+    let install = |label: &str| button(label, "layout-install", ButtonVariant::Outline, |a| a.layout_step = LayoutStep::Confirm);
+    let kinds = |want: Part| -> Vec<&str> {
+        match &s.snap.layout {
+            Layout::Found(p) => steam::KINDS.iter().zip(p).filter(|(_, p)| **p == want).map(|(k, _)| k.1).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let (missing, old) = (kinds(Part::Missing), kinds(Part::Old));
+    let (note, warn, control) = match (&s.layout_step, &s.snap.layout) {
+        (LayoutStep::Busy, _) => ("Installing. Steam closes and opens again.".to_string(), false, el()),
+        (LayoutStep::Confirm, _) => (
+            "Steam will close and open again, and a game in it has to be closed first. Your current layout is backed up.".to_string(),
+            true,
+            row()
+                .gap(10.0)
+                .child(button("Cancel", "layout-cancel", ButtonVariant::Outline, |a| a.layout_step = LayoutStep::Idle))
+                .child(button("Close Steam and install", "layout-confirm", ButtonVariant::Contrast, install_layout)),
+        ),
+        (LayoutStep::Failed(why), _) => (why.clone(), true, install("Try again")),
+        (_, Layout::Unknown) => ("Checking Steam.".to_string(), false, el()),
+        (_, Layout::NoSteam) => ("Steam was not found on this PC.".to_string(), true, el()),
+        (_, Layout::NoAccount) => ("Sign in to Steam once, then install it here.".to_string(), true, el()),
+        (_, l) if l.ready() => ("Installed for Xbox 360, Xbox One and Series controllers.".to_string(), false, ready_mark()),
+        _ if !missing.is_empty() => (
+            format!("Missing for {} controllers, so they cannot run the desktop.", missing.join(" and ")),
+            true,
+            install("Install"),
+        ),
+        _ => (
+            format!("From an older TV Mode for {} controllers: your own shortcuts also bring Big Picture to the front.", old.join(" and ")),
+            true,
+            install("Update"),
+        ),
+    };
+    let words = col()
+        .w(0.0)
+        .grow(1.0)
+        .gap(2.0)
+        .child(text("Steam controller layout").font(label()).color(*INK))
+        .child(text(note).key("layout-note").w_full().wrap().font(small()).color(if warn { *GLOW } else { *INK_3 }));
+    row().key("layout").w_full().min_h(64.0).py(12.0).gap(24.0).center_y().child(words).child(control)
+}
+
+fn ready_mark() -> El {
+    row().px(10.0).py(4.0).radius(6.0).border(1.0, Color::WHITE.alpha(0.14)).child(text("Ready").font(label()).color(*INK_2))
+}
+
+fn install_layout(a: &mut App) {
+    a.layout_step = LayoutStep::Busy;
+    let (later, send) = (a.later.clone(), a.send.clone());
+    std::thread::spawn(move || {
+        let r = steam::install();
+        if let Some(s) = send {
+            let _ = s.send(Cmd::CheckLayout);
+        }
+        if let Some(later) = later {
+            later(Box::new(move |a| a.layout_step = r.err().map_or(LayoutStep::Idle, LayoutStep::Failed)));
+        }
+    });
 }
 
 fn shortcut_note(s: &App) -> String {
@@ -324,6 +406,7 @@ fn example(a: &mut App) {
         screens: vec![s("AUS258A", "VG259Q5A", 0, 0, 1920, 1080), s("XXX8000", "Smart TV Pro", 1920, -360, 2560, 1440)],
         outputs: vec![tv.into(), headset.into(), "VG259Q5A (AMD High Definition Audio Device)".into()],
         output: Some(headset.into()),
+        layout: Layout::Found([Part::Ready, Part::Ready]),
         ..Default::default()
     };
 }
@@ -362,6 +445,15 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         example(a);
         crate::shortcut_page::example(a);
         crate::shortcut_page::example_new(a);
+    }),
+    ("layout-missing", |a| {
+        example(a);
+        a.snap.layout = Layout::Found([Part::Ready, Part::Missing]);
+    }),
+    ("layout-confirm", |a| {
+        example(a);
+        a.snap.layout = Layout::Found([Part::Ready, Part::Missing]);
+        a.layout_step = LayoutStep::Confirm;
     }),
     ("menu", |a| {
         example(a);

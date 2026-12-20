@@ -139,7 +139,42 @@ function Get-ChordBase([string]$type) {
         $text = [IO.File]::ReadAllText($file.FullName).TrimEnd([char]0)
         if (Get-FaceButtons $text) { return $text }
     }
-    throw 'No Xbox button layout that can be extended was found. Nothing was changed.'
+    Get-ChordFallback $type
+}
+# TV Mode's own Xbox button layout, for a Steam that has none to build on. Get-Chords fills it in.
+function Get-ChordFallback([string]$type) {
+    $groups = @(
+        Get-Group 0 'four_buttons' @()
+        Get-Group 1 'dpad' @() '"requires_click" "0"'
+        Get-Group 3 'joystick_move' @()
+        Get-Group 4 'trigger' @()
+        Get-Group 5 'trigger' @(Get-Input 'edge' 'controller_action SCREENSHOT')
+    )
+    @"
+"controller_mappings"
+{
+"version" "3"
+"title" "Guide Button Chord Basic Configuration"
+"description" "TV Mode controls while the Xbox button is held."
+"creator" "-1"
+"controller_type" "$type"
+$($groups -join "`n")
+"preset"
+{
+"id" "0"
+"name" "Default"
+"group_source_bindings"
+{
+"0" "button_diamond active"
+"1" "dpad active"
+"3" "right_joystick active"
+"4" "left_trigger active"
+"5" "right_trigger active"
+}
+}
+"settings" { }
+}
+"@
 }
 # Where the inputs of one part of the controller start in the layout.
 function Get-Inputs([string]$text, [string]$source, [string]$mode) {

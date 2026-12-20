@@ -4,7 +4,8 @@
 //! It never takes focus: text goes to whatever window was in front. Steam also turns the controller
 //! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
 use crate::{note, sys};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -92,8 +93,9 @@ unsafe extern "system" {
     #[link_ordinal(100)]
     fn xinput_get_state_ex(index: u32, state: *mut FullState) -> u32;
 }
-/// Where the controller was last found: asking for an empty place is slow.
-static PLACE: AtomicU32 = AtomicU32::new(0);
+/// The places with a controller, and when the empty ones were last asked about: asking an empty
+/// place is slow, so that happens once a second.
+static FOUND: Mutex<(u8, Option<Instant>)> = Mutex::new((0, None));
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Pad {
@@ -110,21 +112,48 @@ pub fn read_pad() -> Option<Pad> {
         let at = |i: usize| v.get(i).copied().unwrap_or(0.0);
         return Some(Pad { buttons: at(0) as u16, triggers: [at(1) > 0.3, at(2) > 0.3], sticks: [(at(3), at(4)), (at(5), at(6))] });
     }
-    let last = PLACE.load(SeqCst);
-    std::iter::once(last).chain((0..4).filter(|i| *i != last)).find_map(|i| {
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let scan = found.1.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+    if scan {
+        found.1 = Some(Instant::now());
+    }
+    let mut pads = Vec::new();
+    for i in 0..4u32 {
+        let bit = 1u8 << i;
+        if !scan && found.0 & bit == 0 {
+            continue;
+        }
         let mut s = FullState::default();
         if unsafe { xinput_get_state_ex(i, &mut s) } != 0 {
-            return None;
+            found.0 &= !bit;
+            continue;
         }
-        PLACE.store(i, SeqCst);
+        found.0 |= bit;
         let g = s.state.Gamepad;
         let f = |v: i16| f32::from(v) / 32767.0;
-        Some(Pad {
+        pads.push(Pad {
             buttons: g.wButtons.0,
             triggers: [g.bLeftTrigger > 70, g.bRightTrigger > 70],
             sticks: [(f(g.sThumbLX), f(g.sThumbLY)), (f(g.sThumbRX), f(g.sThumbRY))],
-        })
-    })
+        });
+    }
+    combine(&pads)
+}
+
+/// Every connected controller counts, so the one in your hand works when another is also plugged in.
+fn combine(pads: &[Pad]) -> Option<Pad> {
+    let far = |s: (f32, f32)| s.0 * s.0 + s.1 * s.1;
+    let mut all = *pads.first()?;
+    for p in &pads[1..] {
+        all.buttons |= p.buttons;
+        for i in 0..2 {
+            all.triggers[i] |= p.triggers[i];
+            if far(p.sticks[i]) > far(all.sticks[i]) {
+                all.sticks[i] = p.sticks[i];
+            }
+        }
+    }
+    Some(all)
 }
 
 /// The key a stick points at. `was` is the current key, which holds on a little past its edge so
@@ -621,5 +650,16 @@ mod tests {
 
         assert!(k.step(button(XINPUT_GAMEPAD_B), t).is_empty());
         assert_eq!(k.step(rest, t), [Act::Close]);
+    }
+
+    #[test]
+    fn two_controllers_read_as_one() {
+        assert_eq!(combine(&[]), None);
+        let a = Pad { buttons: XBOX, sticks: [(0.1, 0.0), (0.0, 0.0)], ..Default::default() };
+        let b = Pad { buttons: XINPUT_GAMEPAD_A.0, triggers: [true, false], sticks: [(0.0, -0.9), (0.0, 0.0)] };
+        let both = combine(&[a, b]).unwrap();
+        assert_eq!(both.buttons, XBOX | XINPUT_GAMEPAD_A.0);
+        assert_eq!(both.triggers, [true, false]);
+        assert_eq!(both.sticks[0], (0.0, -0.9));
     }
 }

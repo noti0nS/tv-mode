@@ -1,10 +1,14 @@
 # Installs or updates TV Mode: copies it to a folder, adds a desktop shortcut and opens it.
 #   -Folder <path>  where to put it (default: TVMode in your user folder)
-#   -SteamLayout    also install the controller buttons; closes and reopens Steam
-#   -NoPrompt       ask nothing (for scripts and AI assistants)
+#   -SteamLayout    install the controller buttons in Steam without asking, even if it must close Steam
+#   -NoSteamLayout  leave Steam as it is
+#   -NoPrompt       ask nothing (for scripts and AI assistants): the buttons go in only while Steam
+#                   is closed, unless -SteamLayout is given
+# The controller buttons go in by themselves when Steam is closed. When it is open, this asks first,
+# because Steam has to close and reopen.
 #   -NoShortcut     no desktop shortcut
 #   -NoStart        do not open it at the end
-param([string]$Folder = (Join-Path $env:USERPROFILE 'TVMode'), [switch]$SteamLayout, [switch]$NoPrompt, [switch]$NoShortcut, [switch]$NoStart)
+param([string]$Folder = (Join-Path $env:USERPROFILE 'TVMode'), [switch]$SteamLayout, [switch]$NoSteamLayout, [switch]$NoPrompt, [switch]$NoShortcut, [switch]$NoStart)
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $Folder 'TV Mode.exe'
 
@@ -30,11 +34,21 @@ if (-not $NoShortcut) {
     'Added TV Mode to the desktop.'
 }
 
-if (-not $SteamLayout -and -not $NoPrompt) {
-    $SteamLayout = (Read-Host 'Install the controller buttons in Steam now? Steam will close and reopen. (y/n)') -match '^[ys]'
+$steamOpen = [bool](Get-Process steam -ErrorAction SilentlyContinue)
+if ($NoSteamLayout) { $SteamLayout = $false }
+elseif (-not $SteamLayout) {
+    if (-not $steamOpen) { $SteamLayout = $true }
+    elseif (-not $NoPrompt) {
+        $SteamLayout = (Read-Host 'Install the controller buttons in Steam now? Steam will close and reopen. (y/n)') -match '^[ys]'
+    }
 }
-if ($SteamLayout) { & (Join-Path $Folder 'Apply-SteamLayout.ps1') }
-else { 'Controller buttons not installed. To do it later, run Apply-SteamLayout.ps1 from that folder.' }
+$layoutDone = $false
+if ($SteamLayout) {
+    # A Steam that cannot be changed now (a game is running, or it is not set up) does not stop the install.
+    try { & (Join-Path $Folder 'Apply-SteamLayout.ps1'); $layoutDone = $true }
+    catch { "Controller buttons not installed: $($_.Exception.Message)" }
+}
+if (-not $layoutDone) { 'To install the controller buttons later, open TV Mode and press Install beside "Steam controller layout".' }
 
 # Through Explorer, so it starts as if you had opened it yourself.
 if (-not $NoStart) { explorer.exe $exe }

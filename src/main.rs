@@ -7,6 +7,7 @@ mod keyboard;
 mod note;
 mod shortcut_page;
 mod shortcuts;
+mod steam;
 mod sys;
 mod theme;
 mod ui;
@@ -22,6 +23,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--devices") {
         println!("{}", devices());
+        return;
+    }
+    if args.iter().any(|a| a == "--layout") {
+        println!("{}", layout());
         return;
     }
     let background = args.iter().any(|a| a == "--background");
@@ -130,6 +135,20 @@ fn devices() -> String {
     let outputs: Vec<_> =
         outputs.iter().map(|(name, id)| serde_json::json!({ "name": name, "current": Some(id) == current.as_ref() })).collect();
     let all = serde_json::json!({ "version": env!("CARGO_PKG_VERSION"), "screens": screens, "outputs": outputs });
+    serde_json::to_string_pretty(&all).unwrap_or_default()
+}
+
+/// Whether the controller layout is in Steam, as JSON: `ready`, `old` or `missing` for each kind.
+fn layout() -> String {
+    let all = match steam::layout() {
+        steam::Layout::Found(parts) => {
+            let kinds = steam::KINDS.iter().zip(parts).map(|((kind, _), p)| {
+                (kind.to_string(), serde_json::json!(format!("{p:?}").to_lowercase()))
+            });
+            serde_json::Value::Object(kinds.collect())
+        }
+        other => serde_json::json!({ "problem": format!("{other:?}") }),
+    };
     serde_json::to_string_pretty(&all).unwrap_or_default()
 }
 

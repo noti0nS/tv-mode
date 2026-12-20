@@ -9,8 +9,8 @@ You need Windows 10 or 11 (64-bit), Steam, a TV connected as a screen, and an Xb
 1. Download [TV-Mode-windows-x64.zip](https://github.com/noti0nS/tv-mode/releases/latest/download/TV-Mode-windows-x64.zip).
 2. Right-click it, choose **Extract All**, and open the new folder.
 3. Double-click **Install.cmd**. The program is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
-4. It asks whether to install the controller buttons in Steam. Answer `y` to use the buttons below. Steam closes and reopens, so close any game first.
-5. TV Mode opens. Click the screen that is your TV, and check **TV sound** and **Headset sound**.
+4. It installs the controller buttons in Steam. If Steam is closed, this happens by itself. If it is open, it asks first: answer `y`, and Steam closes and reopens, so close any game first.
+5. TV Mode opens. Click the screen that is your TV, and check **TV sound** and **Headset sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
 6. Turn on **Start with Windows** if you want it always ready.
 
 It goes in the `TVMode` folder inside your user folder, with a shortcut on the desktop.
@@ -57,8 +57,8 @@ They work everywhere, and changing them does not touch Steam. If you never chang
 ## If something is wrong
 
 - **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
-- **Buttons do nothing**: check that Steam is running, then run `Apply-SteamLayout.ps1` again.
-- **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Run `Apply-SteamLayout.ps1` again.
+- **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
+- **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Press **Update** beside **Steam controller layout**.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
 - **Big Picture stays on the monitor**: click the screen that is your TV in the app, and keep **Switch automatically** on.
 
@@ -72,7 +72,7 @@ To remove it, turn off **Start with Windows** in the app, quit it from its icon,
 
 ## The Steam buttons
 
-`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A and X. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam.
+`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A and X. When Steam has no Xbox-button layout to build on, it uses TV Mode's own. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam. `TV Mode.exe --layout` says whether the layout is in place for each kind of controller.
 
 ## Build
 

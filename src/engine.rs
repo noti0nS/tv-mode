@@ -1,6 +1,7 @@
 //! The background half: one thread that watches for Big Picture and does the switching.
 use crate::config::{self, BEFORE, Before, Config, SETTINGS, Sound};
 use crate::shortcuts::{self, Action, Button, Task};
+use crate::steam;
 use crate::sys::{self, Screen};
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -16,6 +17,8 @@ pub enum Cmd {
     SwitchDesktop,
     Keyboard,
     StartWithWindows(bool),
+    /// Look at Steam's controller layout again now.
+    CheckLayout,
     /// One of your own shortcuts.
     Run(Button),
     Quit,
@@ -33,6 +36,8 @@ pub struct Snapshot {
     pub active: bool,
     pub starts_with_windows: bool,
     pub shortcuts_taken: bool,
+    /// TV Mode's controller layout in Steam.
+    pub layout: steam::Layout,
     pub problem: Option<String>,
 }
 
@@ -45,6 +50,8 @@ pub enum Out {
 
 /// How long Big Picture has to be gone before it counts as closed.
 const GONE: Duration = Duration::from_secs(5);
+/// How often Steam's controller layout is looked at, in case Steam or a person changed it.
+const LAYOUT_EVERY: Duration = Duration::from_secs(5);
 /// How long Steam gets to open it after we ask.
 const OPENING: Duration = Duration::from_secs(60);
 const KEY_START: i32 = 1;
@@ -103,6 +110,7 @@ struct Engine<F: Fn(Out)> {
     last_seen: Option<Instant>,
     /// We asked Steam to open Big Picture: act on it even when watching is off.
     asked: Option<Instant>,
+    layout_seen: Option<Instant>,
 }
 
 pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
@@ -118,6 +126,7 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
         resting: Resting::default(),
         last_seen: None,
         asked: None,
+        layout_seen: None,
     };
     e.read();
     if first_run {
@@ -265,6 +274,7 @@ impl<F: Fn(Out)> Engine<F> {
                 None => (self.out)(Out::Toast("Big Picture is not open".into())),
             },
             Cmd::Keyboard => crate::keyboard::toggle(),
+            Cmd::CheckLayout => self.layout_seen = None,
             Cmd::Run(button) => {
                 let Some(s) = self.cfg.shortcuts.iter().find(|s| s.button == button).cloned() else { return };
                 match s.action {
@@ -278,6 +288,10 @@ impl<F: Fn(Out)> Engine<F> {
     }
 
     fn tick(&mut self) {
+        if self.layout_seen.is_none_or(|t| t.elapsed() >= LAYOUT_EVERY) {
+            self.snap.layout = steam::layout();
+            self.layout_seen = Some(Instant::now());
+        }
         let h = self.read();
         let open = h.is_some();
         if let Some(h) = h {

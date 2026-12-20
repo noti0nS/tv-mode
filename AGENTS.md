@@ -40,10 +40,10 @@ The check must print `True`. If not, stop and tell the person. The program is no
 Use the folder printed above as `$pkg`:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "$pkg\Install.ps1" -NoPrompt -NoStart
+powershell -NoProfile -ExecutionPolicy Bypass -File "$pkg\Install.ps1" -NoPrompt -NoStart -NoSteamLayout
 ```
 
-It goes to `%USERPROFILE%\TVMode`, with a desktop shortcut.
+It goes to `%USERPROFILE%\TVMode`, with a desktop shortcut. `-NoSteamLayout` leaves Steam for step 5: without it, the installer puts the layout in by itself whenever Steam is closed.
 
 ### 4. Choose the TV and the sound
 
@@ -102,6 +102,14 @@ If an existing `settings.json` is there, this is an update: keep it unless they 
 
 ### 5. Controller buttons in Steam (ask first)
 
+See whether they are already there:
+
+```powershell
+& "$env:USERPROFILE\TVMode\TV Mode.exe" --layout | Out-String
+```
+
+It prints `ready`, `old` or `missing` for `controller_xbox360` (Xbox 360 and most other controllers in XInput mode) and `controller_xboxone` (Xbox One and Series, and controllers licensed by Xbox). If both are `ready`, skip this step.
+
 Say this before running it: Steam will close and reopen, any running game has to be closed, and their current Steam desktop layout for Xbox controllers is replaced. A backup is kept.
 
 ```powershell
@@ -133,7 +141,7 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 
 | What they see | Cause and fix |
 |---|---|
-| The controller does nothing on the desktop | Steam is closed, or step 5 was skipped |
+| The controller does nothing on the desktop, or Xbox + A only switches Steam's focus | Steam is closed, or the layout is missing for that kind of controller: see **Steam controller layout** in the program, or `--layout` |
 | Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
 | One of their own shortcuts does nothing | Open **Your shortcuts** and press **Try**. If that works, the controller is not reporting its Xbox button: use XInput mode |
 | One of their own shortcuts also brings Big Picture to the front | Their Steam layout is from 0.1.0, so Steam sees only the Xbox button. Run `Apply-SteamLayout.ps1` again |
