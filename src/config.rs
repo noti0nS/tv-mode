@@ -25,6 +25,38 @@ pub struct Config {
     pub headset_audio: String,
     #[serde(deserialize_with = "readable")]
     pub shortcuts: Vec<Shortcut>,
+    pub keyboard: KeyboardLook,
+}
+
+/// Where the controller keyboard sits, how big it is and how much shows through it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyboardLook {
+    /// Percent: 100 hides what is behind it.
+    pub opacity: u8,
+    /// Times its normal size, which follows the height of the screen.
+    pub size: f32,
+    /// Its middle, as a share of the screen's width and height. None: low and centred.
+    pub place: Option<(f32, f32)>,
+}
+
+impl KeyboardLook {
+    pub const OPACITY: std::ops::RangeInclusive<u8> = 50..=100;
+    pub const SIZE: std::ops::RangeInclusive<f32> = 0.6..=1.6;
+
+    /// Values from a hand-edited file, brought into range.
+    pub fn sane(self) -> Self {
+        let place = self.place.filter(|p| p.0.is_finite() && p.1.is_finite()).map(|p| (p.0.clamp(0.0, 1.0), p.1.clamp(0.0, 1.0)));
+        let size = if self.size.is_finite() { self.size.clamp(*Self::SIZE.start(), *Self::SIZE.end()) } else { 1.0 };
+        Self { opacity: self.opacity.clamp(*Self::OPACITY.start(), *Self::OPACITY.end()), size, place }
+    }
+}
+
+impl Default for KeyboardLook {
+    /// Enough of what is behind shows to keep your place, and the keys stay easy to read.
+    fn default() -> Self {
+        Self { opacity: 80, size: 1.0, place: None }
+    }
 }
 
 /// Leaves out a shortcut that cannot be read, so it does not cost the other settings.
@@ -44,6 +76,7 @@ impl Default for Config {
             tv_audio: String::new(),
             headset_audio: String::new(),
             shortcuts: Vec::new(),
+            keyboard: KeyboardLook::default(),
         }
     }
 }
@@ -91,5 +124,15 @@ mod tests {
         let c: Config = serde_json::from_str(mixed).unwrap();
         assert_eq!(c.shortcuts, [Shortcut { button: Button::Up, name: "Lock".into(), action: Action::Do(Task::Lock) }]);
         assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn the_keyboard_look_is_kept_in_range() {
+        let old: Config = serde_json::from_str(r#"{"tv":"X"}"#).unwrap();
+        assert_eq!(old.keyboard, KeyboardLook::default());
+        let wild = KeyboardLook { opacity: 5, size: 9.0, place: Some((2.0, f32::NAN)) }.sane();
+        assert_eq!((wild.opacity, wild.size, wild.place), (50, 1.6, None));
+        let fine = KeyboardLook { opacity: 90, size: 1.2, place: Some((0.5, 0.2)) };
+        assert_eq!(fine.sane(), fine);
     }
 }

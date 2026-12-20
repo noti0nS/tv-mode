@@ -69,6 +69,7 @@ const MODES: &[Mode] = &[
             ("D-pad", "Move the text cursor"),
             ("Menu", "Enter"),
             ("View", "Tab"),
+            ("R3", "Move it with the left stick, size it with the right. R3 or A when done"),
             ("B", "Close the keyboard"),
         ],
     },
@@ -128,7 +129,7 @@ pub fn view(k: &Kit) -> El {
                         .child(row().w(230.0).child(
                             row().px(8.0).py(3.0).radius(6.0).border(1.0, Color::WHITE.alpha(0.14)).child(text(*button).font(mono()).color(*INK)),
                         ))
-                        .child(text(*what).w(0.0).grow(1.0).font(body()).color(*INK_2)),
+                        .child(text(*what).w(0.0).grow(1.0).wrap().font(body()).color(*INK_2)),
                 );
             }
             section = section.child(panel);

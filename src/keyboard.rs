@@ -3,6 +3,7 @@
 //!
 //! It never takes focus: text goes to whatever window was in front. Steam also turns the controller
 //! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
+use crate::config::KeyboardLook;
 use crate::{note, sys};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -25,6 +26,24 @@ const OURS: usize = 0x7476_6d64;
 
 pub fn is_open() -> bool {
     OPEN.load(SeqCst)
+}
+
+/// How it looks, from the settings.
+static LOOK: Mutex<KeyboardLook> = Mutex::new(KeyboardLook { opacity: 80, size: 1.0, place: None });
+/// Moved or resized with the controller, for the settings to keep.
+static MOVED: Mutex<Option<KeyboardLook>> = Mutex::new(None);
+
+pub fn set_look(l: KeyboardLook) {
+    *LOOK.lock().unwrap_or_else(|e| e.into_inner()) = l.sane();
+}
+
+fn look() -> KeyboardLook {
+    *LOOK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the controller put it, once, after it was moved or resized.
+pub fn take_moved() -> Option<KeyboardLook> {
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Opens the keyboard, or closes it when it is open.
@@ -181,7 +200,21 @@ fn aim((x, y): (f32, f32), was: (usize, usize)) -> (usize, usize) {
 enum Act {
     Type(char),
     Press(VIRTUAL_KEY),
+    /// Move by so many pixels and grow by so many times, while adjusting.
+    Adjust { dx: f32, dy: f32, grow: f32 },
+    /// Done adjusting: keep where it is.
+    Placed,
     Close,
+}
+
+/// Pixels a second with a stick pushed all the way, and how fast the size changes.
+const MOVE_SPEED: f32 = 1500.0;
+const GROW_SPEED: f32 = 0.8;
+
+/// A stick's push, with a dead middle and a gentle start for small moves.
+fn push(v: f32) -> f32 {
+    let a = v.abs();
+    if a < 0.2 { 0.0 } else { ((a - 0.2) / 0.8).min(1.0).powi(2) * v.signum() }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -191,6 +224,8 @@ struct State {
     at: [(usize, usize); 2],
     /// Triggers held down, to show the key pressed.
     down: [bool; 2],
+    /// The sticks move and resize the keyboard instead of choosing keys.
+    adjust: bool,
 }
 
 /// Buttons that send a key, and repeat it while held.
@@ -211,20 +246,49 @@ struct Keys {
     state: State,
     was: Pad,
     held: Option<(u16, VIRTUAL_KEY, Instant)>,
+    last: Option<Instant>,
 }
 
 impl Keys {
     /// Anything already held (like the button that opened us) counts only after it is let go.
     fn new(pad: Pad) -> Self {
-        let state = State { layer: Layer::Letters, shift: Shift::Off, at: [(2, 1); 2], down: [false; 2] };
-        Keys { state, was: pad, held: None }
+        let state = State { layer: Layer::Letters, shift: Shift::Off, at: [(2, 1); 2], down: [false; 2], adjust: false };
+        Keys { state, was: pad, held: None, last: None }
     }
 
     fn step(&mut self, pad: Pad, now: Instant) -> Vec<Act> {
         let mut acts = Vec::new();
         let was = std::mem::replace(&mut self.was, pad);
+        let dt = self.last.map_or(0.0, |l| now.saturating_duration_since(l).as_secs_f32().min(0.05));
+        self.last = Some(now);
         let s = &mut self.state;
         let pressed = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| pad.buttons & b.0 != 0 && was.buttons & b.0 == 0;
+        let released = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| was.buttons & b.0 != 0 && pad.buttons & b.0 == 0;
+
+        // The right stick pressed in: move and resize with the sticks, until it is pressed again.
+        if pressed(XINPUT_GAMEPAD_RIGHT_THUMB) {
+            s.adjust = !s.adjust;
+            s.down = [false; 2];
+            self.held = None;
+            if !s.adjust {
+                acts.push(Act::Placed);
+            }
+            return acts;
+        }
+        if s.adjust {
+            // B on release, like closing, so Steam is done with it before it counts again.
+            if pressed(XINPUT_GAMEPAD_A) || released(XINPUT_GAMEPAD_B) {
+                s.adjust = false;
+                acts.push(Act::Placed);
+                return acts;
+            }
+            let (dx, dy) = (push(pad.sticks[0].0) * MOVE_SPEED * dt, -push(pad.sticks[0].1) * MOVE_SPEED * dt);
+            let grow = (push(pad.sticks[1].1) * GROW_SPEED * dt).exp();
+            if dx != 0.0 || dy != 0.0 || grow != 1.0 {
+                acts.push(Act::Adjust { dx, dy, grow });
+            }
+            return acts;
+        }
 
         for (button, layer) in [(XINPUT_GAMEPAD_LEFT_SHOULDER, Layer::Accents), (XINPUT_GAMEPAD_RIGHT_SHOULDER, Layer::Symbols)] {
             if pressed(button) {
@@ -292,7 +356,7 @@ fn send(act: Act) {
             all.push(input(vk, 0, extra));
             all.push(input(vk, 0, extra | KEYEVENTF_KEYUP));
         }
-        Act::Close => {}
+        Act::Adjust { .. } | Act::Placed | Act::Close => {}
     }
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
@@ -362,7 +426,7 @@ fn pump() {
 
 unsafe fn run(pad: Pad) -> Result<()> {
     unsafe {
-        let mut view = View::new()?;
+        let mut view = View::new(look())?;
         let mut keys = Keys::new(pad);
         view.draw(&keys.state)?;
         let _ = ShowWindow(view.window, SW_SHOWNOACTIVATE);
@@ -380,15 +444,21 @@ unsafe fn run(pad: Pad) -> Result<()> {
             };
             missing = None;
             let before = keys.state;
+            let mut redraw = view.opacity != look().opacity;
             for act in keys.step(pad, Instant::now()) {
-                if act == Act::Close {
-                    break 'open;
+                match act {
+                    Act::Close => break 'open,
+                    Act::Adjust { dx, dy, grow } => redraw |= view.adjust(dx, dy, grow)?,
+                    Act::Placed => *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(view.look()),
+                    _ => send(act),
                 }
-                send(act);
             }
-            if keys.state != before {
+            if keys.state != before || redraw {
                 view.draw(&keys.state)?;
             }
+        }
+        if keys.state.adjust {
+            *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(view.look());
         }
         let _ = ShowWindow(view.window, SW_HIDE);
         // Steam reads the same buttons a moment apart: keep blocking until it is done with B.
@@ -420,6 +490,10 @@ struct View {
     size: SIZE,
     origin: POINT,
     scale: f32,
+    /// The working area of the screen it is on, and its scale there at normal size.
+    area: RECT,
+    base: f32,
+    pub opacity: u8,
 }
 
 impl Drop for View {
@@ -444,21 +518,70 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
     D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
 }
 
+fn work_area(monitor: HMONITOR) -> RECT {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
+    info.rcWork
+}
+
+/// The scale at normal size: about a third of the screen's height.
+fn base_scale(area: RECT) -> f32 {
+    let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+    (ah / 1040.0).min(aw * 0.94 / WIDTH)
+}
+
+/// A scale that still fits on the screen.
+fn fit(area: RECT, scale: f32) -> f32 {
+    let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+    scale.min(aw / WIDTH).min(ah * 0.9 / HEIGHT)
+}
+
+/// Keeps it whole on the screen.
+fn inside(area: RECT, at: POINT, size: SIZE) -> POINT {
+    POINT {
+        x: at.x.min(area.right - size.cx).max(area.left),
+        y: at.y.min(area.bottom - size.cy).max(area.top),
+    }
+}
+
+/// A bitmap to draw into, chosen into `dc`.
+unsafe fn canvas(dc: HDC, size: SIZE) -> Result<HBITMAP> {
+    unsafe {
+        let header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size.cx,
+                biHeight: -size.cy,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(None, &header, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        SelectObject(dc, bitmap.into());
+        Ok(bitmap)
+    }
+}
+
 impl View {
-    unsafe fn new() -> Result<Self> {
+    unsafe fn new(look: KeyboardLook) -> Result<Self> {
         unsafe {
-            // Low on the screen that has the window being typed in.
-            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(monitor, &mut info);
-            let area = info.rcWork;
-            let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
-            let scale = (ah / 1040.0).min(aw * 0.94 / WIDTH);
+            // On the screen that has the window being typed in; low and centred unless moved.
+            let area = work_area(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY));
+            let base = base_scale(area);
+            let scale = fit(area, base * look.size);
             let size = SIZE { cx: (WIDTH * scale) as i32, cy: (HEIGHT * scale) as i32 };
-            let origin = POINT {
-                x: area.left + (area.right - area.left - size.cx) / 2,
-                y: area.bottom - size.cy - (28.0 * scale) as i32,
+            let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+            let origin = match look.place {
+                Some((fx, fy)) => POINT {
+                    x: area.left + (fx * aw) as i32 - size.cx / 2,
+                    y: area.top + (fy * ah) as i32 - size.cy / 2,
+                },
+                None => POINT { x: area.left + (area.right - area.left - size.cx) / 2, y: area.bottom - size.cy - (28.0 * scale) as i32 },
             };
+            let origin = inside(area, origin, size);
 
             let class = w!("TVModeKeyboard");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
@@ -466,20 +589,7 @@ impl View {
             let window = CreateWindowExW(style, class, w!("TV Mode keyboard"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
 
             let dc = CreateCompatibleDC(None);
-            let header = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: size.cx,
-                    biHeight: -size.cy,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(None, &header, DIB_RGB_COLORS, &mut bits, None, 0)?;
-            SelectObject(dc, bitmap.into());
+            let bitmap = canvas(dc, size)?;
 
             // Drawn by the processor: it changes only when a stick moves to another key.
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -503,7 +613,54 @@ impl View {
             let key_font = font(27.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let small = font(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let small_left = font(15.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            Ok(View { window, dc, bitmap, target, key_font, small, small_left, size, origin, scale })
+            Ok(View { window, dc, bitmap, target, key_font, small, small_left, size, origin, scale, area, base, opacity: look.opacity })
+        }
+    }
+
+    /// Moves it, and resizes it around its middle. Says whether it has to be drawn again.
+    unsafe fn adjust(&mut self, dx: f32, dy: f32, grow: f32) -> Result<bool> {
+        unsafe {
+            let middle = POINT {
+                x: self.origin.x + self.size.cx / 2 + dx.round() as i32,
+                y: self.origin.y + self.size.cy / 2 + dy.round() as i32,
+            };
+            // It may cross to another screen.
+            self.area = work_area(MonitorFromPoint(middle, MONITOR_DEFAULTTONEAREST));
+            self.base = base_scale(self.area);
+            let low = self.base * KeyboardLook::SIZE.start();
+            let scale = fit(self.area, (self.scale * grow).clamp(low, self.base * KeyboardLook::SIZE.end()));
+            let resized = (scale - self.scale).abs() > f32::EPSILON;
+            if resized {
+                self.scale = scale;
+                self.size = SIZE { cx: (WIDTH * scale) as i32, cy: (HEIGHT * scale) as i32 };
+                let old = self.bitmap;
+                self.bitmap = canvas(self.dc, self.size)?;
+                let _ = DeleteObject(old.into());
+                self.target.SetDpi(96.0 * scale, 96.0 * scale);
+            }
+            self.origin = inside(self.area, POINT { x: middle.x - self.size.cx / 2, y: middle.y - self.size.cy / 2 }, self.size);
+            if !resized {
+                self.present()?;
+            }
+            Ok(resized)
+        }
+    }
+
+    /// Where it is and how big, as the settings keep it.
+    fn look(&self) -> KeyboardLook {
+        let a = self.area;
+        let (aw, ah) = ((a.right - a.left).max(1) as f32, (a.bottom - a.top).max(1) as f32);
+        let fx = (self.origin.x + self.size.cx / 2 - a.left) as f32 / aw;
+        let fy = (self.origin.y + self.size.cy / 2 - a.top) as f32 / ah;
+        KeyboardLook { opacity: self.opacity, size: self.scale / self.base, place: Some((fx, fy)) }.sane()
+    }
+
+    /// Puts what was drawn on the screen, where it is now, as see-through as the settings say.
+    unsafe fn present(&self) -> Result<()> {
+        unsafe {
+            let alpha = (u32::from(self.opacity) * 255 / 100) as u8;
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+            UpdateLayeredWindow(self.window, None, Some(&self.origin), Some(&self.size), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)
         }
     }
 
@@ -540,7 +697,13 @@ impl View {
             self.target.Clear(None);
             let panel = rect(0.5, 0.5, self.size.cx as f32 / self.scale - 1.0, self.size.cy as f32 / self.scale - 1.0);
             self.fill(panel, 26.0, rgba(0x111113, 1.0))?;
-            self.outline(panel, 26.0, rgba(0xffffff, 0.12))?;
+            if s.adjust {
+                self.outline(rect(1.5, 1.5, panel.right - 2.5, panel.bottom - 2.5), 25.0, rgba(AMBER, 1.0))?;
+            } else {
+                self.outline(panel, 26.0, rgba(0xffffff, 0.12))?;
+            }
+            // While it is being moved, the keys step back behind what to do.
+            let dim = if s.adjust { 0.3 } else { 1.0 };
 
             let key_w = (WIDTH - PAD * 2.0 - SPLIT - GAP * 8.0) / 10.0;
             let half = key_w * 5.0 + GAP * 4.0;
@@ -551,10 +714,10 @@ impl View {
                     for col in 0..5 {
                         let r = rect(left + col as f32 * (key_w + GAP), PAD + row as f32 * (KEY_H + GAP), key_w, KEY_H);
                         let here = s.at[side] == (col, row);
-                        let (bg, ink) = match (here, s.down[side]) {
+                        let (bg, ink) = match (here && !s.adjust, s.down[side]) {
                             (true, true) => (rgba(0xffffff, 1.0), rgba(DARK, 1.0)),
                             (true, false) => (rgba(AMBER, 1.0), rgba(DARK, 1.0)),
-                            _ => (rgba(0xffffff, 0.06), rgba(INK, 1.0)),
+                            _ => (rgba(0xffffff, 0.06 * dim), rgba(INK, dim)),
                         };
                         self.fill(r, 14.0, bg)?;
                         self.text(&key(s.layer, shift, side, (col, row)).to_string(), &self.key_font, r, ink)?;
@@ -562,7 +725,11 @@ impl View {
                 }
             }
 
-            let hints = [
+            if s.adjust {
+                let middle = rect(PAD, PAD, WIDTH - PAD * 2.0, 3.0 * (KEY_H + GAP) - GAP);
+                self.text("Left stick moves it. Right stick up or down changes its size.", &self.key_font, middle, rgba(INK, 1.0))?;
+            }
+            let typing = [
                 ("LT RT", "Type", false),
                 ("A", "Space", false),
                 ("X", "Delete", false),
@@ -570,11 +737,14 @@ impl View {
                 ("LB", "Accents", s.layer == Layer::Accents),
                 ("RB", "123", s.layer == Layer::Symbols),
                 ("\u{2630}", "Enter", false),
+                ("R3", "Move", false),
                 ("B", "Close", false),
             ];
-            let cell = (WIDTH - PAD * 2.0) / hints.len() as f32;
+            let moving = [("LS", "Move", true), ("RS", "Size", true), ("A", "Done", false), ("B", "Done", false), ("R3", "Done", false)];
+            let hints: &[(&str, &str, bool)] = if s.adjust { &moving } else { &typing };
+            let cell = (WIDTH - PAD * 2.0) / typing.len() as f32;
             let top = PAD + 3.0 * (KEY_H + GAP) + 24.0;
-            for (i, (button, what, on)) in hints.into_iter().enumerate() {
+            for (i, &(button, what, on)) in hints.iter().enumerate() {
                 let w = match button.chars().count() {
                     1 => 28.0,
                     2 => 36.0,
@@ -586,9 +756,8 @@ impl View {
                 self.text(what, &self.small_left, rect(pill.right + 9.0, top, cell, 28.0), if on { rgba(AMBER, 1.0) } else { rgba(0xa9a9b0, 1.0) })?;
             }
             self.target.EndDraw(None, None)?;
-
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            UpdateLayeredWindow(self.window, None, Some(&self.origin), Some(&self.size), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)
+            self.opacity = look().opacity;
+            self.present()
         }
     }
 }
@@ -650,6 +819,34 @@ mod tests {
 
         assert!(k.step(button(XINPUT_GAMEPAD_B), t).is_empty());
         assert_eq!(k.step(rest, t), [Act::Close]);
+    }
+
+    #[test]
+    fn r3_moves_and_resizes_until_done() {
+        let (t, rest) = (Instant::now(), Pad::default());
+        let button = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| Pad { buttons: b.0, ..rest };
+        let later = |ms| t + Duration::from_millis(ms);
+        let mut k = Keys::new(rest);
+        k.step(rest, t);
+        assert!(k.step(button(XINPUT_GAMEPAD_RIGHT_THUMB), later(10)).is_empty());
+        assert!(k.state.adjust);
+        k.step(rest, later(20));
+
+        // Left stick right and down; right stick up: bigger. Triggers type nothing.
+        let push = Pad { triggers: [true, true], sticks: [(1.0, -1.0), (0.0, 1.0)], ..rest };
+        let acts = k.step(push, later(40));
+        let [Act::Adjust { dx, dy, grow }] = acts[..] else { panic!("{acts:?}") };
+        assert!(dx > 20.0 && (dx - dy).abs() < 0.01 && grow > 1.0, "{dx} {dy} {grow}");
+        // A resting stick moves nothing.
+        assert!(k.step(Pad { sticks: [(0.1, 0.0), (0.0, -0.1)], ..rest }, later(60)).is_empty());
+
+        // B ends it on release, without closing the keyboard.
+        assert!(k.step(button(XINPUT_GAMEPAD_B), later(70)).is_empty());
+        assert_eq!(k.step(rest, later(80)), [Act::Placed]);
+        assert!(!k.state.adjust);
+        k.step(button(XINPUT_GAMEPAD_RIGHT_THUMB), later(90));
+        k.step(rest, later(100));
+        assert_eq!(k.step(button(XINPUT_GAMEPAD_A), later(110)), [Act::Placed]);
     }
 
     #[test]

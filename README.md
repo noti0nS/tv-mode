@@ -35,7 +35,7 @@ On the desktop:
 | RT or A | Click |
 | LT | Right click |
 | B / X | Esc / Enter |
-| Y | Controller keyboard: sticks point, triggers type, B closes |
+| Y | Controller keyboard: sticks point, triggers type, B closes. R3 moves it (left stick) and sizes it (right stick); it stays there next time. Its opacity is in the app. |
 | LB + Y | Big Picture on the TV |
 | LB + X | Sound: TV or headset |
 

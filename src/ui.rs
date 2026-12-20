@@ -1,10 +1,10 @@
-use crate::config::{Config, Sound};
+use crate::config::{Config, KeyboardLook, Sound};
 use crate::engine::{Cmd, Snapshot, short};
 use crate::steam::{self, Layout, Part};
 use crate::sys::Screen;
 use crate::theme::*;
 use rune::{Color, Cx, El, ScrollSpec, Shadow, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, Slider};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -77,8 +77,17 @@ pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
                 .clip_fade(0.0, 44.0, 0.0, 24.0)
                 .child(page),
         )
+        // The title band moves the window; Windows' own buttons sit over its right end.
         .child(
-            row().absolute(20.0, 0.0).h(36.0).center_y().child(text("TV MODE").font(mono().tracking(1.4)).color(*INK_3)),
+            row()
+                .key("titlebar")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h(36.0)
+                .pl(20.0)
+                .center_y()
+                .window_drag()
+                .child(text("TV MODE").font(mono().tracking(1.4)).color(*INK_3)),
         );
     rune_kit::root(base, layer)
 }
@@ -253,6 +262,8 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(divider())
         .child(setting("Your shortcuts", &shortcut_note(s), Button::new("Set up").variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(crate::shortcut_page::show).build(k).key("shortcuts-open")))
         .child(divider())
+        .child(keyboard_setting(s, k))
+        .child(divider())
         .child(layout_setting(s, k))
         .child(divider())
         .child(setting("Controller", keys, row().gap(18.0).child(shortcut("Keyboard", "Y")).child(shortcut("Desktop", "Xbox A")).child(shortcut("Big Picture", "LB Y")).child(shortcut("Switch sound", "Xbox X"))))
@@ -305,6 +316,43 @@ fn layout_setting(s: &App, k: &Kit) -> El {
     row().key("layout").w_full().min_h(64.0).py(12.0).gap(24.0).center_y().child(words).child(control)
 }
 
+fn keyboard_setting(s: &App, k: &Kit) -> El {
+    let look = s.cfg.keyboard;
+    let (lo, hi) = (*KeyboardLook::OPACITY.start() as f32, *KeyboardLook::OPACITY.end() as f32);
+    let opacity = Slider::new("keyboard-opacity", look.opacity as f32)
+        .range(lo..=hi)
+        .step(5.0)
+        .label("Keyboard opacity")
+        .hide_label()
+        .value_text(format!("{}%", look.opacity))
+        .width(170.0)
+        .on_change(|a: &mut App, v: f32, done: bool| {
+            let v = v.round() as u8;
+            // Saved, and passed to the keyboard, once the slider is let go.
+            if done {
+                a.change(|c| c.keyboard.opacity = v);
+            } else {
+                a.cfg.keyboard.opacity = v;
+            }
+        })
+        .build(k);
+    let moved = look.place.is_some() || (look.size - 1.0).abs() > 0.01;
+    let mut control = row().gap(14.0).center_y();
+    if moved {
+        control = control.child(
+            Button::new("Put back")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Large)
+                .on_press(|a: &mut App| a.change(|c| c.keyboard = KeyboardLook { opacity: c.keyboard.opacity, ..KeyboardLook::default() }))
+                .build(k)
+                .key("keyboard-reset"),
+        );
+    }
+    let amount = text(format!("{}%", look.opacity)).key("keyboard-opacity-value").w(44.0).font(mono()).color(*INK_2);
+    control = control.child(row().w(170.0).child(opacity)).child(amount);
+    setting("Controller keyboard", "Opacity: how much it hides what is behind it. Press R3 on it to move it or change its size.", control)
+}
+
 fn ready_mark() -> El {
     row().px(10.0).py(4.0).radius(6.0).border(1.0, Color::WHITE.alpha(0.14)).child(text("Ready").font(label()).color(*INK_2))
 }
@@ -335,7 +383,7 @@ fn divider() -> El {
 fn setting(name: &str, note: &str, control: El) -> El {
     let mut words = col().w(0.0).grow(1.0).gap(2.0).child(text(name).font(label()).color(*INK));
     if !note.is_empty() {
-        words = words.child(text(note).font(small()).color(*INK_3));
+        words = words.child(text(note).w_full().wrap().font(small()).color(*INK_3));
     }
     row().w_full().min_h(64.0).py(12.0).gap(24.0).center_y().child(words).child(control)
 }
@@ -454,6 +502,10 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         example(a);
         a.snap.layout = Layout::Found([Part::Ready, Part::Missing]);
         a.layout_step = LayoutStep::Confirm;
+    }),
+    ("keyboard-moved", |a| {
+        example(a);
+        a.cfg.keyboard = KeyboardLook { opacity: 70, size: 1.3, place: Some((0.5, 0.3)) };
     }),
     ("menu", |a| {
         example(a);

@@ -1,5 +1,5 @@
 //! The background half: one thread that watches for Big Picture and does the switching.
-use crate::config::{self, BEFORE, Before, Config, SETTINGS, Sound};
+use crate::config::{self, BEFORE, Before, Config, KeyboardLook, SETTINGS, Sound};
 use crate::shortcuts::{self, Action, Button, Task};
 use crate::steam;
 use crate::sys::{self, Screen};
@@ -134,6 +134,7 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
     }
     (e.out)(Out::Config(e.cfg.clone()));
     shortcuts::WANTED.store(!e.cfg.shortcuts.is_empty(), SeqCst);
+    crate::keyboard::set_look(e.cfg.keyboard);
 
     let mut free = claim_keys([false; 4]);
     e.snap.shortcuts_taken = free.contains(&false);
@@ -152,6 +153,13 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
             Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(cmd) => e.handle(cmd),
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        // Moved or resized with the controller: keep it, and show it in the window.
+        if let Some(look) = crate::keyboard::take_moved() {
+            e.cfg.keyboard = KeyboardLook { opacity: e.cfg.keyboard.opacity, ..look };
+            let r = config::save(SETTINGS, &e.cfg);
+            e.keep(r);
+            (e.out)(Out::Config(e.cfg.clone()));
         }
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
@@ -238,6 +246,7 @@ impl<F: Fn(Out)> Engine<F> {
             Cmd::Configure(c) => {
                 self.cfg = c;
                 shortcuts::WANTED.store(!self.cfg.shortcuts.is_empty(), SeqCst);
+                crate::keyboard::set_look(self.cfg.keyboard);
                 let r = config::save(SETTINGS, &self.cfg);
                 self.keep(r);
             }
