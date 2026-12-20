@@ -3,6 +3,7 @@ use crate::engine::{Cmd, Snapshot, short};
 use crate::steam::{self, Layout, Part};
 use crate::sys::Screen;
 use crate::theme::*;
+use crate::update::{self, Update};
 use rune::{Color, Cx, El, ScrollSpec, Shadow, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, Slider};
 use std::sync::Arc;
@@ -266,6 +267,10 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(divider())
         .child(layout_setting(s, k))
         .child(divider())
+        .child(update_setting(s, k))
+        .child(divider())
+        .child(setting("Update by itself", "New versions install while Big Picture is closed. TV Mode closes for a moment and opens again.", toggle(s.cfg.auto_update, "Update by itself", |a| a.change(|c| c.auto_update = !c.auto_update))))
+        .child(divider())
         .child(setting("Controller", keys, row().gap(18.0).child(shortcut("Keyboard", "Y")).child(shortcut("Desktop", "Xbox A")).child(shortcut("Big Picture", "LB Y")).child(shortcut("Switch sound", "Xbox X"))))
 }
 
@@ -314,6 +319,38 @@ fn layout_setting(s: &App, k: &Kit) -> El {
         .child(text("Steam controller layout").font(label()).color(*INK))
         .child(text(note).key("layout-note").w_full().wrap().font(small()).color(if warn { *GLOW } else { *INK_3 }));
     row().key("layout").w_full().min_h(64.0).py(12.0).gap(24.0).center_y().child(words).child(control)
+}
+
+fn update_setting(s: &App, k: &Kit) -> El {
+    let button = |label: String, variant, cmd: fn() -> Cmd| {
+        Button::new(label).variant(variant).control_size(ControlSize::Large).on_press(move |a: &mut App| a.tell(cmd())).build(k).key("update-button")
+    };
+    let here = update::current();
+    let (note, warn, control) = match &s.snap.update {
+        Update::Unknown | Update::Checking => (format!("You have {here}. Looking for a newer one."), false, el()),
+        Update::Current => (format!("You have {here}, the latest."), false, button("Check now".into(), ButtonVariant::Outline, || Cmd::CheckUpdate)),
+        Update::New(r) if !update::installable() => {
+            (format!("{} is out. This copy was built from the source code: update it with git.", r.version), true, el())
+        }
+        Update::New(r) if s.snap.active => (format!("{} is out. You have {here}. Close Big Picture to update.", r.version), true, el()),
+        Update::New(r) => (
+            format!("{} is out. You have {here}.", r.version),
+            true,
+            button(format!("Update to {}", r.version), ButtonVariant::Contrast, || Cmd::Update),
+        ),
+        Update::Getting(v) => (format!("Downloading {v}. TV Mode closes and opens again by itself."), false, el()),
+        Update::Failed(why, Some(_)) if !s.snap.active && update::installable() => {
+            (why.clone(), true, button("Try again".into(), ButtonVariant::Outline, || Cmd::Update))
+        }
+        Update::Failed(why, _) => (why.clone(), true, button("Check again".into(), ButtonVariant::Outline, || Cmd::CheckUpdate)),
+    };
+    let words = col()
+        .w(0.0)
+        .grow(1.0)
+        .gap(2.0)
+        .child(text("TV Mode version").font(label()).color(*INK))
+        .child(text(note).key("update-note").w_full().wrap().font(small()).color(if warn { *GLOW } else { *INK_3 }));
+    row().key("update").w_full().min_h(64.0).py(12.0).gap(24.0).center_y().child(words).child(control)
 }
 
 fn keyboard_setting(s: &App, k: &Kit) -> El {
@@ -455,6 +492,7 @@ fn example(a: &mut App) {
         outputs: vec![tv.into(), headset.into(), "VG259Q5A (AMD High Definition Audio Device)".into()],
         output: Some(headset.into()),
         layout: Layout::Found([Part::Ready, Part::Ready]),
+        update: Update::Current,
         ..Default::default()
     };
 }
@@ -502,6 +540,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         example(a);
         a.snap.layout = Layout::Found([Part::Ready, Part::Missing]);
         a.layout_step = LayoutStep::Confirm;
+    }),
+    ("update-new", |a| {
+        example(a);
+        a.snap.update = Update::New(update::Release::example("0.3.0"));
+    }),
+    ("update-failed", |a| {
+        example(a);
+        a.snap.update = Update::Failed("Could not reach GitHub: the server name could not be resolved".into(), None);
     }),
     ("keyboard-moved", |a| {
         example(a);

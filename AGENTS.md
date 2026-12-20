@@ -149,9 +149,10 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | "... is not connected" | That TV or headset is off. Turn it on and try again |
 | "Click the screen that is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
 | "Big Picture is already open" | It was open before TV Mode. Press **Move to TV** |
+| An update fails | The reason shows under **TV Mode version**; the installer's output is in `%TEMP%\tv-mode-update\install.log` |
 | The floating keyboard ignores the controller | It reads XInput, so the controller must be Xbox-style or in XInput mode |
 
-To update or remove it, follow README.md, "Update or remove".
+It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mode.exe" --update` prints the version and any newer one. To remove it, follow the same section.
 
 ## Work on the code
 
@@ -161,4 +162,5 @@ To update or remove it, follow README.md, "Update or remove".
 - Never end a running TV Mode that has a `before.json` beside it: Big Picture is on the TV and the screens have not been put back.
 - Try changes to `steam/Apply-SteamLayout.ps1` with `-OutDir`, or with `-SteamDir` pointing to a copy. Do not restart someone's Steam to test.
 - `.ps1` files must work in Windows PowerShell 5.1 and stay plain ASCII. `tools/Package.ps1` is the exception: it needs PowerShell 7.
-- To release: raise `version` in `Cargo.toml`, run `pwsh tools/Package.ps1`, tag `v<version>`, and attach the zip and its `.sha256` from `target/package`. Keep both file names: the download links depend on them.
+- To release: raise `version` in `Cargo.toml`, run `pwsh tools/Package.ps1`, tag `v<version>`, and attach the zip and its `.sha256` from `target/package`. Keep both file names: the download links and the updater depend on them. Every installed copy with **Update by itself** on installs a new release within hours, so try the package first.
+- The updater runs the new package's own `Install.ps1` with `-Folder`, `-NoPrompt`, `-NoSteamLayout`, `-NoShortcut` and `-NoStart`. Keep those switches working. Try updates with `TV_MODE_UPDATE_URL` pointing to a local server, and a copy named `TV Mode.exe` in a scratch folder.

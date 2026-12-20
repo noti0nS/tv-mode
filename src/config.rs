@@ -26,6 +26,8 @@ pub struct Config {
     #[serde(deserialize_with = "readable")]
     pub shortcuts: Vec<Shortcut>,
     pub keyboard: KeyboardLook,
+    /// Install a newer release by itself, while Big Picture is closed.
+    pub auto_update: bool,
 }
 
 /// Where the controller keyboard sits, how big it is and how much shows through it.
@@ -77,6 +79,7 @@ impl Default for Config {
             headset_audio: String::new(),
             shortcuts: Vec::new(),
             keyboard: KeyboardLook::default(),
+            auto_update: true,
         }
     }
 }

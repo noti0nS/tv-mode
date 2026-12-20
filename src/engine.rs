@@ -3,8 +3,10 @@ use crate::config::{self, BEFORE, Before, Config, KeyboardLook, SETTINGS, Sound}
 use crate::shortcuts::{self, Action, Button, Task};
 use crate::steam;
 use crate::sys::{self, Screen};
+use crate::update::{self, Release, Update};
+use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -19,6 +21,10 @@ pub enum Cmd {
     StartWithWindows(bool),
     /// Look at Steam's controller layout again now.
     CheckLayout,
+    /// Look for a newer TV Mode now.
+    CheckUpdate,
+    /// Install the newer TV Mode that was found, and open its window.
+    Update,
     /// One of your own shortcuts.
     Run(Button),
     Quit,
@@ -38,6 +44,7 @@ pub struct Snapshot {
     pub shortcuts_taken: bool,
     /// TV Mode's controller layout in Steam.
     pub layout: steam::Layout,
+    pub update: Update,
     pub problem: Option<String>,
 }
 
@@ -52,6 +59,8 @@ pub enum Out {
 const GONE: Duration = Duration::from_secs(5);
 /// How often Steam's controller layout is looked at, in case Steam or a person changed it.
 const LAYOUT_EVERY: Duration = Duration::from_secs(5);
+/// How often GitHub is asked for a newer release.
+const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long Steam gets to open it after we ask.
 const OPENING: Duration = Duration::from_secs(60);
 const KEY_START: i32 = 1;
@@ -100,6 +109,15 @@ impl Resting {
     }
 }
 
+/// A newer release being downloaded.
+struct Getting {
+    rx: Receiver<Result<PathBuf, String>>,
+    release: Release,
+    /// Started by itself: it waits for a quiet moment, and the new copy opens in the notification area.
+    quiet: bool,
+    ready: Option<PathBuf>,
+}
+
 struct Engine<F: Fn(Out)> {
     cfg: Config,
     snap: Snapshot,
@@ -111,6 +129,10 @@ struct Engine<F: Fn(Out)> {
     /// We asked Steam to open Big Picture: act on it even when watching is off.
     asked: Option<Instant>,
     layout_seen: Option<Instant>,
+    update_seen: Option<Instant>,
+    checking: Option<Receiver<Result<Option<Release>, String>>>,
+    getting: Option<Getting>,
+    quit: bool,
 }
 
 pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
@@ -127,6 +149,10 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
         last_seen: None,
         asked: None,
         layout_seen: None,
+        update_seen: None,
+        checking: None,
+        getting: None,
+        quit: false,
     };
     e.read();
     if first_run {
@@ -153,6 +179,9 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
             Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(cmd) => e.handle(cmd),
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        if e.quit {
+            break;
         }
         // Moved or resized with the controller: keep it, and show it in the window.
         if let Some(look) = crate::keyboard::take_moved() {
@@ -284,6 +313,11 @@ impl<F: Fn(Out)> Engine<F> {
             },
             Cmd::Keyboard => crate::keyboard::toggle(),
             Cmd::CheckLayout => self.layout_seen = None,
+            Cmd::CheckUpdate => self.update_seen = None,
+            Cmd::Update => match self.snap.update.clone() {
+                Update::New(r) | Update::Failed(_, Some(r)) => self.get(r, false),
+                _ => {}
+            },
             Cmd::Run(button) => {
                 let Some(s) = self.cfg.shortcuts.iter().find(|s| s.button == button).cloned() else { return };
                 match s.action {
@@ -296,7 +330,87 @@ impl<F: Fn(Out)> Engine<F> {
         }
     }
 
+    /// Nothing would be lost by TV Mode closing for a moment.
+    fn idle(&self) -> bool {
+        !self.snap.active && self.snap.big_picture.is_none() && !crate::keyboard::is_open()
+    }
+
+    fn get(&mut self, r: Release, quiet: bool) {
+        if self.getting.is_some() || !update::installable() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.snap.update = Update::Getting(r.version.clone());
+        let for_thread = r.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::fetch(&for_thread));
+        });
+        self.getting = Some(Getting { rx, release: r, quiet, ready: None });
+    }
+
+    fn updates(&mut self) {
+        if self.checking.is_none() && self.getting.is_none() && self.update_seen.is_none_or(|t| t.elapsed() >= UPDATE_EVERY) {
+            self.update_seen = Some(Instant::now());
+            self.snap.update = Update::Checking;
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(update::check());
+            });
+            self.checking = Some(rx);
+        }
+        if let Some(rx) = &self.checking {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                r => {
+                    self.checking = None;
+                    self.snap.update = match r {
+                        Ok(Ok(Some(r))) => Update::New(r),
+                        Ok(Ok(None)) => Update::Current,
+                        Ok(Err(e)) => Update::Failed(e, None),
+                        Err(_) => Update::Unknown,
+                    };
+                }
+            }
+        }
+        if let Update::New(r) = &self.snap.update
+            && self.cfg.auto_update
+            && self.idle()
+        {
+            let r = r.clone();
+            self.get(r, true);
+        }
+        let Some(g) = &mut self.getting else { return };
+        match g.rx.try_recv() {
+            Err(TryRecvError::Empty) => {}
+            Ok(Ok(pkg)) => g.ready = Some(pkg),
+            r => {
+                let why = match r {
+                    Ok(Err(e)) => e,
+                    _ => "The download stopped.".into(),
+                };
+                // Can be tried again by hand; by itself, it waits for the next check.
+                self.snap.update = Update::Failed(why, Some(g.release.clone()));
+                self.getting = None;
+                return;
+            }
+        }
+        // By itself, it waits for Big Picture and the keyboard to close.
+        let quiet = g.quiet;
+        if g.ready.is_none() || (quiet && !self.idle()) {
+            return;
+        }
+        let g = self.getting.take().unwrap();
+        match update::install(g.ready.as_deref().unwrap(), quiet) {
+            Ok(()) => {
+                (self.out)(Out::Toast(format!("Updating TV Mode to {}", g.release.version)));
+                self.quit = true;
+            }
+            Err(e) => self.snap.update = Update::Failed(e, Some(g.release)),
+        }
+    }
+
     fn tick(&mut self) {
+        self.updates();
         if self.layout_seen.is_none_or(|t| t.elapsed() >= LAYOUT_EVERY) {
             self.snap.layout = steam::layout();
             self.layout_seen = Some(Instant::now());

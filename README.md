@@ -60,11 +60,14 @@ They work everywhere, and changing them does not touch Steam. If you never chang
 - **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
 - **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Press **Update** beside **Steam controller layout**.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
+- **An update fails**: the reason is under **TV Mode version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
 - **Big Picture stays on the monitor**: click the screen that is your TV in the app, and keep **Switch automatically** on.
 
 ## Update or remove
 
-To update, right-click the icon beside the clock, choose **Quit**, and install the new version the same way. Your settings stay.
+TV Mode updates itself. It looks for a new release on GitHub when it opens and every 6 hours. With **Update by itself** on, it installs it while Big Picture is closed: it closes for a moment and opens again in the notification area. Turned off, **TV Mode version** in the app shows the new version and an **Update** button. Either way the download is checked against its published SHA-256 first, and your settings stay.
+
+To update by hand, right-click the icon beside the clock, choose **Quit**, and install the new version the same way.
 
 To remove it, turn off **Start with Windows** in the app, quit it from its icon, put the Steam buttons back, then delete the `TVMode` folder and the desktop shortcut. This puts the Steam buttons back as they were before the last time they were installed (Steam closes and reopens):
 
@@ -91,8 +94,10 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window
 - `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
 - `src/note.rs`: the short note shown when the sound changes
+- `src/steam.rs`: whether the Steam controller layout is in place, and installing it
+- `src/update.rs`: finding, downloading and installing a newer release
 - `steam/`: the controller buttons; `tools/`: the installer and the release package
 
 Settings are in `settings.json` beside the program. `before.json` exists only while Big Picture is on the TV, so a crash can still be undone.
 
-For tests, `TV_MODE_TEST_WINDOW` names a window standing in for Big Picture, and `TV_MODE_TEST_PAD` a file standing in for the controller.
+For tests, `TV_MODE_TEST_WINDOW` names a window standing in for Big Picture, `TV_MODE_TEST_PAD` a file standing in for the controller, and `TV_MODE_UPDATE_URL` an address standing in for GitHub's latest release. Only a copy named `TV Mode.exe` installs updates, so a build from source never replaces itself.

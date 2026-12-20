@@ -126,6 +126,8 @@ pub fn install() -> Result<(), String> {
     const NO_WINDOW: u32 = 0x0800_0000;
     let out = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &command])
+        // Opened from PowerShell 7, its module path would make Windows PowerShell load the wrong modules.
+        .env_remove("PSModulePath")
         .creation_flags(NO_WINDOW)
         .output()
         .map_err(|e| format!("Could not run the layout script: {e}"))?;

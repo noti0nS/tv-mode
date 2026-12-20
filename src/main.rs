@@ -11,6 +11,7 @@ mod steam;
 mod sys;
 mod theme;
 mod ui;
+mod update;
 
 use engine::{Cmd, Out};
 use rune::{AppSpec, CloseResponse, ColorScheme, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
@@ -23,6 +24,14 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--devices") {
         println!("{}", devices());
+        return;
+    }
+    if args.iter().any(|a| a == "--update") {
+        let found = match update::check() {
+            Ok(r) => serde_json::json!({ "current": update::current(), "newer": r.map(|r| r.version) }),
+            Err(e) => serde_json::json!({ "current": update::current(), "problem": e }),
+        };
+        println!("{}", serde_json::to_string_pretty(&found).unwrap_or_default());
         return;
     }
     if args.iter().any(|a| a == "--layout") {
