@@ -647,6 +647,17 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs two screens"]
+    fn windows_accepts_another_main_screen() {
+        let all = screens().unwrap();
+        assert!(all.len() > 1, "{all:?}");
+        for s in &all {
+            set_layout(&with_main(&all, &s.id).unwrap(), false, SDC_VALIDATE).unwrap();
+        }
+        assert_eq!(screens().unwrap(), all);
+    }
+
+    #[test]
     fn two_of_the_same_screen_get_different_ids() {
         let s = |m: &str, p: &str| (m.to_string(), p.to_string());
         assert_eq!(distinct(&[s("A", "1"), s("TV", "2"), s("A", "3")]), ["A#1", "TV", "A#3"]);

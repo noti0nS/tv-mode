@@ -55,7 +55,7 @@ impl App {
     /// The connected outputs, and the chosen ones even when off, so a choice is not lost.
     pub fn outputs(&self) -> Vec<String> {
         let mut all = self.snap.outputs.clone();
-        for o in [&self.cfg.tv_audio, &self.cfg.headset_audio] {
+        for o in [&self.cfg.tv_audio, &self.cfg.headset_audio, &self.cfg.after_sound] {
             if !o.is_empty() && !all.contains(o) {
                 all.push(o.clone());
             }
@@ -129,12 +129,16 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let opens = group(t("When Big Picture opens"))
         .child(setting(t("Move it to the TV by itself"), t("Off, it moves only when you ask."), toggle(s.cfg.watch, t("Move it to the TV by itself"), |a| a.change(|c| c.watch = !c.watch))))
         .child(setting(t("Make the TV the main screen"), t("Games usually open on the main screen."), toggle(s.cfg.make_main, t("Make the TV the main screen"), |a| a.change(|c| c.make_main = !c.make_main))))
-        .child(setting(t("Put everything back when it closes"), t("The screens and the sound."), toggle(s.cfg.restore, t("Put everything back when it closes"), |a| a.change(|c| c.restore = !c.restore))))
         .child(setting(
             t("On the sofa"),
             t("The Xbox button, a TV that is off, games, and what happens by itself."),
             Button::new(t("Set up")).variant(ButtonVariant::Outline).control_size(ControlSize::Large).help(t("Set up what happens on the sofa")).on_press(|a: &mut App| a.sofa = true).build(k).key("sofa-open"),
         ));
+    let mut closes = group(t("When Big Picture closes"))
+        .child(setting(t("Put everything back"), t("The screens and the sound."), toggle(s.cfg.restore, t("Put everything back"), |a| a.change(|c| c.restore = !c.restore))));
+    if s.cfg.restore {
+        closes = closes.child(setting(t("Main screen"), "", after_main(s, k, layer))).child(setting(t("Sound"), "", after_sound(s, k, layer)));
+    }
     let sound = group(t("Sound"))
         .child(setting(t("TV"), "", output(s, k, layer, "tv-output", t("TV sound"), &s.cfg.tv_audio, |c, v| c.tv_audio = v)))
         .child(setting(t("Headset"), "", output(s, k, layer, "headset-output", t("Headset sound"), &s.cfg.headset_audio, |c, v| c.headset_audio = v)));
@@ -169,7 +173,7 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 Button::new(t("Back")).variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.settings = false).build(k).key("settings-back"),
             ),
         )
-        .child(row().w_full().gap(56.0).items_start().child(half().child(opens).child(app)).child(half().child(sound).child(controller)))
+        .child(row().w_full().gap(56.0).items_start().child(half().child(opens).child(closes).child(sound)).child(half().child(app).child(controller)))
 }
 
 /// What TV Mode does by itself while nobody is at the desk.
@@ -455,6 +459,52 @@ fn output(s: &App, k: &Kit, layer: &mut Vec<El>, key: &'static str, label: &str,
         .build(k, layer)
 }
 
+/// A choice of what Big Picture leaves behind. The first one is how things were before it.
+fn after(s: &App, k: &Kit, layer: &mut Vec<El>, key: &'static str, label: &str, all: Vec<(String, String)>, current: &str, set: fn(&mut Config, String)) -> El {
+    let all: Vec<_> = std::iter::once((String::new(), t("As it was before").to_string())).chain(all).collect();
+    let names: Vec<String> = all.iter().map(|a| a.1.clone()).collect();
+    let current = all.iter().find(|a| a.0 == current).unwrap_or(&all[0]).1.clone();
+    Select::new(key, &names)
+        .label(label)
+        .appearance(SelectAppearance::Field)
+        .width(270.0)
+        .menu_width(270.0)
+        .current(Some(current.as_str()))
+        .open(s.open_menu == Some(key))
+        .on_toggle(move |a: &mut App| a.open_menu = if a.open_menu == Some(key) { None } else { Some(key) })
+        .on_close(|a: &mut App| a.open_menu = None)
+        .on_choose(move |a: &mut App, v: &str, _| {
+            a.open_menu = None;
+            if let Some((id, _)) = all.iter().find(|a| a.1 == v).cloned() {
+                a.change(|c| set(c, id));
+            }
+        })
+        .build(k, layer)
+}
+
+fn after_main(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let screens = &s.snap.screens;
+    let mut all: Vec<(String, String)> = screens
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            // Two of the same model: say which.
+            let twin = screens.iter().filter(|o| o.name == d.name).count() > 1;
+            (d.id.clone(), if twin { format!("{} ({})", d.name, i + 1) } else { d.name.clone() })
+        })
+        .collect();
+    let chosen = &s.cfg.after_main;
+    if !chosen.is_empty() && !all.iter().any(|a| a.0 == *chosen) {
+        all.push((chosen.clone(), chosen.clone()));
+    }
+    after(s, k, layer, "after-main", t("Main screen"), all, chosen, |c, v| c.after_main = v)
+}
+
+fn after_sound(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let all = s.outputs().into_iter().map(|o| (o.clone(), short(&o).to_string())).collect();
+    after(s, k, layer, "after-sound", t("Sound"), all, &s.cfg.after_sound, |c, v| c.after_sound = v)
+}
+
 fn language(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let key = "language";
     let same = t("Same as Windows");
@@ -580,6 +630,17 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings", |a| {
         example(a);
         a.settings = true;
+    }),
+    ("settings-after", |a| {
+        example(a);
+        a.settings = true;
+        a.cfg.after_main = "AUS258A".into();
+        a.cfg.after_sound = "VG259Q5A (AMD High Definition Audio Device)".into();
+    }),
+    ("after-menu", |a| {
+        example(a);
+        a.settings = true;
+        a.open_menu = Some("after-main");
     }),
     ("language-menu", |a| {
         example(a);

@@ -146,27 +146,40 @@ fn places(screens: &[Screen]) -> Places {
 
 /// The screens as they are when Big Picture is closed. Steam makes its own chosen screen the main
 /// one shortly before its window appears, so the layout at that moment is not the one to go back to.
-#[derive(Default)]
-struct Resting {
-    seen: Option<(Places, Instant)>,
-    kept: Option<Places>,
+///
+/// The sound is kept the same way: Windows may move it when the screens change.
+struct Resting<T> {
+    /// How long something has to last before it counts.
+    settle: Duration,
+    seen: Option<(T, Instant)>,
+    kept: Option<T>,
 }
 
-impl Resting {
-    /// How long a layout has to last before it counts.
-    const SETTLE: Duration = Duration::from_secs(8);
+impl<T: PartialEq> Resting<T> {
+    fn new(settle: u64) -> Self {
+        Self { settle: Duration::from_secs(settle), seen: None, kept: None }
+    }
 
-    fn see(&mut self, now: Places, at: Instant) {
+    fn see(&mut self, now: T, at: Instant) {
         match &self.seen {
             Some((p, since)) if *p == now => {
-                if at.duration_since(*since) >= Self::SETTLE {
+                if at.duration_since(*since) >= self.settle {
                     self.kept = Some(now);
                 }
             }
             _ => self.seen = Some((now, at)),
         }
     }
+}
 
+impl Resting<String> {
+    /// The output to go back to: the one of `connected` that was in use, or else the one in use now.
+    fn before(&self, now: Option<String>, connected: &[(String, String)]) -> Option<String> {
+        self.kept.clone().filter(|k| connected.iter().any(|(_, id)| id == k)).or(now)
+    }
+}
+
+impl Resting<Places> {
     /// What to go back to. Empty leaves the screens to Steam: the TV is already the main screen
     /// and we never saw what came before.
     fn before(&self, now: &Places, tv: &str) -> Places {
@@ -177,6 +190,56 @@ impl Resting {
             None => now.clone(),
         }
     }
+}
+
+fn main_of(p: &Places) -> Option<&str> {
+    p.iter().find(|s| s.1 == 0 && s.2 == 0).map(|s| s.0.as_str())
+}
+
+/// The screens to go back to, with the main one chosen in Settings.
+fn screens_after(before: &Before, main: &str, now: &Places) -> Places {
+    let base = if before.screens.is_empty() { now } else { &before.screens };
+    match base.iter().find(|s| s.0 == main) {
+        Some(m) => base.iter().map(|s| (s.0.clone(), s.1 - m.1, s.2 - m.2)).collect(),
+        None => before.screens.clone(),
+    }
+}
+
+/// The output to go back to, and whether the one that was wanted is away.
+fn sound_after(before: &Before, chosen: &str, connected: &[(String, String)]) -> (Option<String>, bool) {
+    if let Some(id) = sys::output_id(connected, chosen) {
+        return (Some(id.into()), false);
+    }
+    let was = before.audio.clone().filter(|b| connected.iter().any(|(_, id)| id == b));
+    let away = !chosen.is_empty() || (was.is_none() && before.audio.is_some());
+    (was, away)
+}
+
+/// The TV is still in use, or still the main screen, when it should not be.
+fn screens_are_wrong(now: &Places, to: &Places, tv: &str, extended: bool) -> bool {
+    if to.is_empty() {
+        return false;
+    }
+    if extended {
+        return now.iter().any(|s| s.0 == tv);
+    }
+    main_of(now) == Some(tv) && main_of(to) != Some(tv)
+}
+
+/// Whether the sound has to be set again. Another output soon after things moved is Windows' doing.
+/// Later it is a person's, unless it is still the one that TV Mode left.
+fn sound_is_wrong(now: Option<&String>, wanted: Option<&String>, left: Option<&String>, age: Duration) -> bool {
+    wanted.is_some() && now != wanted && (age < Duration::from_secs(5) || now == left)
+}
+
+/// Things were put back a moment ago. Steam or Windows may still move them, and an output may be
+/// away while the screens change or the PC starts, so they are looked at again.
+struct Settling {
+    before: Before,
+    since: Instant,
+    /// The output that the session or TV Mode left in use.
+    left: Option<String>,
+    tries: u8,
 }
 
 /// Where you can be. The menu shows them in this order.
@@ -253,7 +316,9 @@ struct Engine<F: Fn(Out)> {
     /// Whether the window is on screen. Minimized counts.
     shown: Box<dyn Fn() -> bool>,
     was_open: bool,
-    resting: Resting,
+    resting: Resting<Places>,
+    resting_sound: Resting<String>,
+    settling: Option<Settling>,
     last_seen: Option<Instant>,
     /// We asked Steam to open Big Picture: act on it even when watching is off.
     asked: Option<Instant>,
@@ -301,7 +366,9 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
         out,
         shown: Box::new(shown),
         was_open: false,
-        resting: Resting::default(),
+        resting: Resting::new(8),
+        resting_sound: Resting::new(4),
+        settling: None,
         last_seen: None,
         asked: None,
         layout_seen: None,
@@ -636,6 +703,11 @@ impl<F: Fn(Out)> Engine<F> {
     fn send_sound(&mut self, to: Sound) {
         let r = self.set_sound(to);
         if r.is_ok() {
+            // Chosen by a person: that is the one to keep.
+            self.settling = None;
+            if !self.snap.active {
+                self.resting_sound.kept = sys::default_output();
+            }
             let (title, name) = match to {
                 Sound::Tv => (t("Sound on the TV"), &self.cfg.tv_audio),
                 _ => (t("Sound on the headset"), &self.cfg.headset_audio),
@@ -724,7 +796,7 @@ impl<F: Fn(Out)> Engine<F> {
 
     /// Nothing would be lost by TV Mode closing for a moment.
     fn idle(&self) -> bool {
-        !self.here() && self.asked.is_none() && self.ending.is_none() && !keyboard::is_open() && !menu::is_open()
+        !self.here() && self.settling.is_none() && self.asked.is_none() && self.ending.is_none() && !keyboard::is_open() && !menu::is_open()
     }
 
     fn get(&mut self, r: Release, quiet: bool) {
@@ -886,10 +958,44 @@ impl<F: Fn(Out)> Engine<F> {
         if self.snap.active && over {
             self.put_back();
         }
-        if !self.snap.active {
-            self.resting.see(places(&self.snap.screens), Instant::now());
-            self.settle_later();
+        if self.snap.active {
+            return;
         }
+        self.settle();
+        // Steam may already be moving things for the Big Picture that was asked for.
+        if self.settling.is_none() && self.asked.is_none() {
+            let now = Instant::now();
+            self.resting.see(places(&self.snap.screens), now);
+            if let Some(id) = sys::default_output() {
+                self.resting_sound.see(id, now);
+            }
+        }
+        self.settle_later();
+    }
+
+    /// Looks at what was put back, and puts it back again where it did not stay.
+    fn settle(&mut self) {
+        const TRIES: u8 = 3;
+        let Some(mut s) = self.settling.take() else { return };
+        let age = s.since.elapsed();
+        let now = places(&self.snap.screens);
+        let to = Before { screens: screens_after(&s.before, &self.cfg.after_main, &now), ..s.before.clone() };
+        if s.tries < TRIES && screens_are_wrong(&now, &to.screens, &self.cfg.tv, to.extended) {
+            s.tries += 1;
+            let r = restore_screens(&to);
+            self.keep(r);
+        }
+        let connected = sys::outputs().unwrap_or_default();
+        let (wanted, away) = sound_after(&s.before, &self.cfg.after_sound, &connected);
+        if let Some(id) = wanted.as_ref().filter(|_| sound_is_wrong(sys::default_output().as_ref(), wanted.as_ref(), s.left.as_ref(), age)) {
+            let r = sys::set_default_output(id);
+            self.keep(r);
+            s.left = wanted;
+        }
+        if age < Duration::from_secs(if away { 120 } else { 10 }) {
+            self.settling = Some(s);
+        }
+        self.read();
     }
 
     /// The TV was off when things were put back. Windows remembers it as the main screen, and would
@@ -1239,11 +1345,13 @@ impl<F: Fn(Out)> Engine<F> {
                 None if extended => self.resting.before(&first, &tv),
                 None => self.resting.before(&places(&screens), &tv),
             };
-            let before = Before { audio: sys::default_output(), screens: resting, extended, game: None };
+            let audio = self.resting_sound.before(sys::default_output(), &sys::outputs().unwrap_or_default());
+            let before = Before { audio, screens: resting, extended, game: None };
             config::save(BEFORE, &before)?;
             config::remove(LATER);
         }
         self.snap.active = true;
+        self.settling = None;
         self.tv_lost = false;
         self.last_seen = Some(Instant::now());
         if self.cfg.make_main {
@@ -1275,16 +1383,29 @@ impl<F: Fn(Out)> Engine<F> {
         let Some(before) = config::load::<Before>(BEFORE) else { return };
         let mut r = Ok(());
         if self.cfg.restore {
-            let tv_is_off = !sys::screens().is_ok_and(|s| s.iter().any(|s| s.id == self.cfg.tv));
-            r = restore_screens(&before);
-            if tv_is_off && !before.screens.is_empty() && (before.extended || self.cfg.make_main) {
-                r = r.and(config::save(LATER, &before));
+            let mut left = sys::default_output();
+            let now = places(&sys::screens().unwrap_or_default());
+            let tv_is_off = !now.iter().any(|s| s.0 == self.cfg.tv);
+            let to = Before { screens: screens_after(&before, &self.cfg.after_main, &now), ..before.clone() };
+            let moves = screens_are_wrong(&now, &to.screens, &self.cfg.tv, to.extended);
+            r = restore_screens(&to);
+            if tv_is_off && !to.screens.is_empty() && (to.extended || self.cfg.make_main) {
+                r = r.and(config::save(LATER, &to));
             }
-            if let Some(id) = before.audio
-                && sys::outputs().is_ok_and(|o| o.iter().any(|(_, i)| *i == id))
-            {
+            let sound = || sound_after(&before, &self.cfg.after_sound, &sys::outputs().unwrap_or_default());
+            if moves {
+                // A screen's own sound goes away for a moment while the screens change.
+                std::thread::sleep(Duration::from_millis(1200));
+                let since = Instant::now();
+                while sound().1 && since.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            if let (Some(id), _) = sound() {
                 r = r.and(sys::set_default_output(&id));
+                left = Some(id);
             }
+            self.settling = Some(Settling { before, since: Instant::now(), left, tries: 0 });
         }
         config::remove(BEFORE);
         self.keep(r);
@@ -1324,13 +1445,74 @@ mod tests {
 
     #[test]
     fn goes_back_to_the_layout_from_before_steam_changed_it() {
-        let (t, mut r) = (Instant::now(), Resting::default());
+        let (t, mut r) = (Instant::now(), Resting::new(8));
         let (normal, steams) = (at(0, 1920), at(-1920, 0));
         r.see(normal.clone(), t);
         r.see(normal.clone(), t + Duration::from_secs(9));
         r.see(steams.clone(), t + Duration::from_secs(10));
         r.see(steams.clone(), t + Duration::from_secs(12));
         assert_eq!(r.before(&steams, "TV"), normal);
+    }
+
+    fn outputs(ids: &[&str]) -> Vec<(String, String)> {
+        ids.iter().map(|id| (format!("{id} name"), id.to_string())).collect()
+    }
+
+    #[test]
+    fn goes_back_to_the_sound_from_before_the_screens_changed() {
+        let (t, mut r) = (Instant::now(), Resting::<String>::new(4));
+        let id = |s: &str| Some(s.to_string());
+        assert_eq!(r.before(id("tv"), &outputs(&["tv"])), id("tv"));
+        r.see("desk".into(), t);
+        r.see("desk".into(), t + Duration::from_secs(5));
+        r.see("tv".into(), t + Duration::from_secs(6));
+        assert_eq!(r.before(id("tv"), &outputs(&["desk", "tv"])), id("desk"));
+        // It was turned off meanwhile.
+        assert_eq!(r.before(id("tv"), &outputs(&["tv"])), id("tv"));
+    }
+
+    #[test]
+    fn the_main_screen_chosen_in_settings_wins() {
+        let b = |screens| Before { screens, ..Default::default() };
+        // The TV was the main screen already, so going back would leave it there.
+        assert_eq!(screens_after(&b(at(1920, 0)), "MON", &at(1920, 0)), at(0, -1920));
+        // What came before was not known.
+        assert_eq!(screens_after(&b(Vec::new()), "MON", &at(-1920, 0)), at(0, 1920));
+        // Nothing chosen, or a screen that is not there.
+        assert_eq!(screens_after(&b(at(0, 1920)), "", &at(-1920, 0)), at(0, 1920));
+        assert_eq!(screens_after(&b(at(0, 1920)), "GONE", &at(-1920, 0)), at(0, 1920));
+        assert!(screens_after(&b(Vec::new()), "", &at(-1920, 0)).is_empty());
+    }
+
+    #[test]
+    fn the_sound_chosen_in_settings_wins() {
+        let b = Before { audio: Some("tv".into()), ..Default::default() };
+        let all = outputs(&["tv", "headset"]);
+        let id = |s: &str| Some(s.to_string());
+        assert_eq!(sound_after(&b, "headset name", &all), (id("headset"), false));
+        assert_eq!(sound_after(&b, "", &all), (id("tv"), false));
+        // Away: use what there was before, and keep looking for it.
+        assert_eq!(sound_after(&b, "headset name", &outputs(&["tv"])), (id("tv"), true));
+        assert_eq!(sound_after(&b, "", &outputs(&["headset"])), (None, true));
+        assert_eq!(sound_after(&Before::default(), "", &all), (None, false));
+    }
+
+    #[test]
+    fn what_did_not_stay_is_put_back_again() {
+        assert!(screens_are_wrong(&at(-1920, 0), &at(0, 1920), "TV", false));
+        assert!(!screens_are_wrong(&at(0, 1920), &at(0, 1920), "TV", false));
+        // The TV is the main screen by choice, or nothing is known.
+        assert!(!screens_are_wrong(&at(-1920, 0), &at(-1920, 0), "TV", false));
+        assert!(!screens_are_wrong(&at(-1920, 0), &Vec::new(), "TV", false));
+        // A TV that was not in use before is let go.
+        assert!(screens_are_wrong(&at(0, 1920), &vec![("MON".into(), 0, 0)], "TV", true));
+
+        let (desk, tv, other) = ("desk".to_string(), "tv".to_string(), "other".to_string());
+        let wrong = |now, s| sound_is_wrong(Some(now), Some(&desk), Some(&tv), Duration::from_secs(s));
+        assert!(wrong(&tv, 1) && wrong(&other, 1) && !wrong(&desk, 1));
+        // Later, another output is a person's choice.
+        assert!(wrong(&tv, 60) && !wrong(&other, 60));
+        assert!(!sound_is_wrong(Some(&tv), None, Some(&tv), Duration::ZERO));
     }
 
     #[test]
@@ -1376,7 +1558,7 @@ mod tests {
 
     #[test]
     fn leaves_the_screens_to_steam_when_the_normal_layout_is_unknown() {
-        let r = Resting::default();
+        let r = Resting::<Places>::new(8);
         assert!(r.before(&at(-1920, 0), "TV").is_empty());
         assert_eq!(r.before(&at(0, 1920), "TV"), at(0, 1920));
     }

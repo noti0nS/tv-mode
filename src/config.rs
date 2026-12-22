@@ -137,6 +137,9 @@ pub struct Config {
     pub watch: bool,
     /// Put screens and sound back when it closes.
     pub restore: bool,
+    /// The main screen and the sound output it leaves you with. Empty: as they were before.
+    pub after_main: String,
+    pub after_sound: String,
     pub make_main: bool,
     pub sound: Sound,
     /// Monitor model code, such as `XXX8000`.
@@ -204,6 +207,8 @@ impl Default for Config {
         Self {
             watch: true,
             restore: true,
+            after_main: String::new(),
+            after_sound: String::new(),
             make_main: true,
             sound: Sound::Headset,
             tv: String::new(),

@@ -78,6 +78,8 @@ Tell the person which screen looks like the TV and which outputs look like the T
 |---|---|
 | `watch` | Act by itself when Big Picture opens |
 | `restore` | Put screens and sound back when it closes |
+| `after_main` | The `id` of the screen to leave as the main one when it closes. Empty or left out: as it was before |
+| `after_sound` | The `name` of the output to leave in use when it closes. Empty or left out: as it was before |
 | `make_main` | Make the TV the main screen, where most games open |
 | `sound` | Sound when Big Picture opens: `Tv`, `Headset` or `Leave` |
 | `tv` | The `id` of a screen from `--devices`, copied exactly |
@@ -167,6 +169,7 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | "... is not connected" | That TV or headset is off. Turn it on and try again |
 | "Choose which screen is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
 | "Big Picture is already open" | It was open before TV Mode. Press **Move it to the TV** |
+| After Big Picture, the wrong screen is the main one or the sound is wrong | It goes back to how things were before, which may have been wrong already. In **Settings**, **When Big Picture closes**, choose the main screen and the sound |
 | An update fails | The reason shows under **TV Mode version** in **Settings**; the installer's output is in `%TEMP%\tv-mode-update\install.log` |
 | The floating keyboard ignores the controller | It reads XInput, so the controller must be Xbox-style or in XInput mode |
 

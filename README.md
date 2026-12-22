@@ -83,6 +83,7 @@ TV Mode does these by itself. Each one can be turned off in **Settings**, **On t
 - **The menu shows behind the game**: nothing can be drawn over a game in exclusive full screen. Use borderless or windowed full screen in the game.
 - **Your settings were reset**: a `settings.json` that cannot be read at all is kept as `settings.unreadable.json` beside the new one. One bad value costs only that value.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
+- **After Big Picture, the wrong screen is the main one, or the sound is wrong**: things go back to how they were before it opened, and that may have been wrong already. In **Settings**, **When Big Picture closes**, choose the main screen and the sound it should always leave you with.
 - **An update fails**: the reason is under **TV Mode version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
 - **Big Picture stays on the monitor**: choose your TV in the app (the words underlined in yellow), and keep **Move it to the TV by itself** on in **Settings**.
 
