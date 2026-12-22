@@ -371,13 +371,34 @@ pub fn set_default_output(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn loudness() -> Option<IAudioEndpointVolume> {
+    unsafe { devices().ok()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?.Activate(CLSCTX_ALL, None).ok() }
+}
+
+fn percent(v: &IAudioEndpointVolume) -> Option<u8> {
+    Some((unsafe { v.GetMasterVolumeLevelScalar() }.ok()? * 100.0).round() as u8)
+}
+
 /// How loud the current output is, in percent. Muted counts as 0.
 pub fn volume() -> Option<u8> {
+    let v = loudness()?;
+    if unsafe { v.GetMute() }.is_ok_and(|m| m.as_bool()) { Some(0) } else { percent(&v) }
+}
+
+/// The next step of 5 up or down.
+fn louder(now: u8, up: bool) -> u8 {
+    if up { (now / 5 * 5 + 5).min(100) } else { now.saturating_sub(1) / 5 * 5 }
+}
+
+/// Turns the current output up or down one step. Up also brings back a muted sound.
+pub fn turn_volume(up: bool) {
+    let Some(v) = loudness() else { return };
+    let Some(now) = percent(&v) else { return };
     unsafe {
-        let d = devices().ok()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
-        let v: IAudioEndpointVolume = d.Activate(CLSCTX_ALL, None).ok()?;
-        let loud = v.GetMasterVolumeLevelScalar().ok()?;
-        Some(if v.GetMute().is_ok_and(|m| m.as_bool()) { 0 } else { (loud * 100.0).round() as u8 })
+        let _ = v.SetMasterVolumeLevelScalar(f32::from(louder(now, up)) / 100.0, std::ptr::null());
+        if up {
+            let _ = v.SetMute(false, std::ptr::null());
+        }
     }
 }
 
@@ -592,6 +613,26 @@ mod tests {
     }
 
     /// Asks Windows whether it would accept the change. Nothing on the screens changes.
+    #[test]
+    fn the_volume_goes_in_steps_of_five() {
+        assert_eq!([0, 3, 60, 62, 96, 100].map(|v| louder(v, true)), [5, 5, 65, 65, 100, 100]);
+        assert_eq!([0, 3, 60, 62, 96, 100].map(|v| louder(v, false)), [0, 0, 55, 60, 95, 95]);
+    }
+
+    /// Writes back the volume that is already there, so nothing changes.
+    #[test]
+    #[ignore = "needs a sound output"]
+    fn windows_accepts_a_volume() {
+        init_com();
+        let v = loudness().unwrap();
+        unsafe {
+            let now = v.GetMasterVolumeLevelScalar().unwrap();
+            v.SetMasterVolumeLevelScalar(now, std::ptr::null()).unwrap();
+            v.SetMute(v.GetMute().unwrap().as_bool(), std::ptr::null()).unwrap();
+            assert!((v.GetMasterVolumeLevelScalar().unwrap() - now).abs() < 0.005);
+        }
+    }
+
     #[test]
     #[ignore = "needs two screens"]
     fn windows_accepts_using_one_screen_fewer() {

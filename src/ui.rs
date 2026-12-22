@@ -179,24 +179,24 @@ fn sofa(s: &App, k: &Kit) -> El {
         })))
     };
     let starting = group("Starting")
-        .child(line("Hold Xbox to start", "With Big Picture closed, hold it for 2 seconds.", c.hold_start, |c| &mut c.hold_start))
+        .child(line("Hold Xbox to start", "With Big Picture closed, hold it for a second.", c.hold_start, |c| &mut c.hold_start))
         .child(line("Wait for the TV", "Big Picture moves when the TV answers, for up to 2 minutes.", c.wait_tv, |c| &mut c.wait_tv))
         .child(line("Cover the screens while they change", "Shows what is opening, and hides the blinking.", c.cover, |c| &mut c.cover));
     let own_b = s.cfg.shortcuts.iter().find(|s| s.button == crate::shortcuts::Button::B);
     let note = match (own_b, c.ending) {
-        (Some(b), _) => format!("Xbox + B is your own shortcut, {}. Remove it to end the session with it.", b.name),
-        (_, Ending::Ask) => "Shows the choices on the TV: back to the desk, sleep or turn off.".into(),
+        (Some(b), _) => format!("Xbox + B is your own shortcut, {}. Remove it to have the menu there.", b.name),
+        (_, Ending::Ask) => "A menu on the TV: where to go, the sound and how to end. A tap is enough.".into(),
         (_, Ending::Desk) => "Closes Big Picture, and puts the screens and the sound back.".into(),
         (_, Ending::Sleep) => "Puts everything back, then the PC sleeps.".into(),
         (_, Ending::Off) => "Does nothing.".into(),
     };
-    let ways = SegmentedControl::new(&["Ask", "Desk", "Sleep", "Off"], Ending::ALL.iter().position(|e| *e == c.ending))
+    let ways = SegmentedControl::new(&["Menu", "Desk", "Sleep", "Off"], Ending::ALL.iter().position(|e| *e == c.ending))
         .label("Xbox + B")
         .fit()
         .on_pick(|a: &mut App, i, _| a.change(|c| c.sofa.ending = Ending::ALL[i]))
         .build(k)
         .key("ending");
-    let ending = group("Ending").child(
+    let ending = group("Menu").child(
         col()
             .w_full()
             .py(8.0)
@@ -211,7 +211,6 @@ fn sofa(s: &App, k: &Kit) -> El {
             .child(row().child(ways)),
     );
     let playing = group("While you play")
-        .child(line("Panel on the Xbox button", "Hold it for half a second. Quick presses work as before.", c.panel, |c| &mut c.panel))
         .child(line("Bring games to the TV", "When one opens on another screen, or behind Big Picture.", c.bring_games, |c| &mut c.bring_games))
         .child(line("Come back if the TV blinks", "When it reconnects, Big Picture and the game go back to it.", c.come_back, |c| &mut c.come_back))
         .child(line("Sound follows the headset", "Turn it on and the sound goes there. Turn it off and it goes to the TV.", c.follow_headset, |c| &mut c.follow_headset))
@@ -283,7 +282,7 @@ fn layout_setting(s: &App, k: &Kit) -> El {
             install("Install"),
         ),
         _ => (
-            format!("From an older TV Mode for {} controllers: your own shortcuts also bring Big Picture to the front.", old.join(" and ")),
+            format!("From an older TV Mode for {} controllers: Xbox + B and your own shortcuts do not work in Big Picture.", old.join(" and ")),
             true,
             install("Update"),
         ),
@@ -529,7 +528,7 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         (a.settings, a.sofa) = (true, true);
         crate::shortcut_page::example(a);
         a.shortcuts.open = false;
-        a.cfg.sofa.panel = false;
+        a.cfg.sofa.battery = false;
         a.cfg.sofa.ending = Ending::Desk;
     }),
     ("no-tv", |a| {

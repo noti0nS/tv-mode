@@ -54,8 +54,6 @@ pub struct Sofa {
     pub wait_tv: bool,
     /// Something calm is shown while the screens change.
     pub cover: bool,
-    /// Holding the Xbox button shows where you are and what each button does.
-    pub panel: bool,
     /// A game that opens on another screen, or behind Big Picture, is brought to the TV.
     pub bring_games: bool,
     /// A TV that went away and came back gets everything again.
@@ -73,7 +71,6 @@ impl Default for Sofa {
             hold_start: true,
             wait_tv: true,
             cover: true,
-            panel: true,
             bring_games: true,
             come_back: true,
             follow_headset: true,
@@ -342,12 +339,12 @@ mod tests {
     #[test]
     fn one_bad_setting_does_not_cost_the_others() {
         let c = sorted_out(serde_json::from_str(
-            r#"{"tv":"X","sound":"Loud","watch":"maybe","keyboard":{"opacity":999,"size":1.2},"sofa":{"panel":false,"ending":"Party"},"new_one":1,
+            r#"{"tv":"X","sound":"Loud","watch":"maybe","keyboard":{"opacity":999,"size":1.2},"sofa":{"cover":false,"panel":false,"ending":"Party"},"new_one":1,
             "games":[{"app":620,"name":"Portal 2","picture":{"w":1920,"h":1080,"hz":120}},{"app":"x"}],
             "shortcuts":[{"button":"Up","name":"Lock","action":{"Do":"Lock"}}]}"#).unwrap());
         assert_eq!((c.tv.as_str(), c.sound, c.watch), ("X", Sound::Headset, true));
         assert_eq!((c.keyboard.opacity, c.keyboard.size), (80, 1.2));
-        assert_eq!((c.sofa.panel, c.sofa.ending, c.sofa.wait_tv), (false, Ending::Ask, true));
+        assert_eq!((c.sofa.cover, c.sofa.ending, c.sofa.wait_tv), (false, Ending::Ask, true));
         assert_eq!((c.games.len(), c.shortcuts.len()), (1, 1));
         assert_eq!((c.games[0].sound, c.games[0].bring), (Sound::Leave, true));
         assert_eq!(sorted_out(serde_json::to_value(&c).unwrap()), c);

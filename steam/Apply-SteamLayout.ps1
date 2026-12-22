@@ -126,9 +126,25 @@ function Get-Configset([string]$type) {
 
 # The combinations held with the Xbox button work everywhere, also inside Big Picture. This keeps
 # the ones already in use (or Steam's own, if none were chosen) and sets Xbox + A (Big Picture or
-# desktop) and Xbox + X (TV or headset sound). The buttons left for your own shortcuts send F24, a
-# key nothing uses: with no binding, Steam takes the combination for the Xbox button alone and
-# brings Big Picture to the front.
+# desktop), Xbox + X (TV or headset sound) and Xbox + B (the menu). The other buttons for your own
+# shortcuts send keys too: inside Big Picture, Steam hides the buttons from other programs, so
+# reading the controller is not enough. With no binding, or one Steam refuses (such as F24, used
+# before 0.5.1), Steam takes the combination for the Xbox button alone and opens its own menu. Its
+# logs\controller.txt then says "Failed to create digital binding".
+# Keep the keys in step with CHORDS in src/engine.rs.
+# The commas keep each line a list of its own.
+$free = @(
+    , @('dpad', 'dpad', 'dpad_north', 'F10') # D-pad up
+    , @('dpad', 'dpad', 'dpad_south', 'F11') # D-pad down
+    , @('dpad', 'dpad', 'dpad_west', 'F12') # D-pad left
+    , @('dpad', 'dpad', 'dpad_east', 'F1') # D-pad right
+    , @('right_joystick', '\w+', 'click', 'F2') # Right stick press
+    , @('left_trigger', 'trigger', 'edge', 'F3') # LT
+)
+$menu = @('button_b', 'F9') # B
+function Get-Chord([string]$button, [string]$key, [string]$name) {
+    Get-Input $button "key_press LEFT_CONTROL, $name", "key_press LEFT_ALT, $name", "key_press $key, $name"
+}
 function Get-ChordBase([string]$type) {
     $entry = [regex]::Match((Get-Configset $type), '"443510"\s*\{([^{}]*)\}').Groups[1].Value
     $own = if ($entry -match '"autosave"\s+"1"') { "$cfg\443510\$type.vdf" }
@@ -199,21 +215,23 @@ function Remove-Input([string]$text, [int]$start, [string]$name) {
     }
     $text
 }
+# Takes out what an earlier TV Mode gave the buttons for your own shortcuts.
+function Remove-Shortcuts([string]$text) {
+    [regex]::Replace($text, '"\w+"\s*\{\s*"activators"\s*\{\s*"Full_Press"\s*\{\s*"bindings"\s*\{(\s*"binding"\s*"[^"]*, Your shortcut")+\s*\}\s*("settings"\s*\{[^{}]*\}\s*)?\}\s*\}\s*\}\s*', '')
+}
 function Get-Chords([string]$type) {
-    $text = Get-ChordBase $type
+    $text = Remove-Shortcuts (Get-ChordBase $type)
     $at = Get-FaceButtons $text
-    $text = Remove-Input (Remove-Input $text $at 'button_a') $at 'button_x'
-    $a = Get-Input 'button_a' 'key_press LEFT_CONTROL, Big Picture or desktop', 'key_press LEFT_ALT, Big Picture or desktop', 'key_press F6, Big Picture or desktop'
-    $x = Get-Input 'button_x' 'key_press LEFT_CONTROL, TV or headset', 'key_press LEFT_ALT, TV or headset', 'key_press F8, TV or headset'
-    $text = $text.Insert($at, "`n$a`n$x")
-    foreach ($free in @(
-            @('button_diamond', 'four_buttons', 'button_b'),
-            @('dpad', 'dpad', 'dpad_north'), @('dpad', 'dpad', 'dpad_south'), @('dpad', 'dpad', 'dpad_east'), @('dpad', 'dpad', 'dpad_west'),
-            @('right_joystick', '\w+', 'click'), @('left_trigger', 'trigger', 'edge'))) {
-        $at = Get-Inputs $text $free[0] $free[1]
+    foreach ($b in 'button_a', 'button_x', $menu[0]) { $text = Remove-Input $text $at $b }
+    $a = Get-Chord 'button_a' 'F6' 'Big Picture or desktop'
+    $x = Get-Chord 'button_x' 'F8' 'TV or headset'
+    $b = Get-Chord $menu[0] $menu[1] 'TV Mode menu'
+    $text = $text.Insert($at, "`n$a`n$x`n$b")
+    foreach ($f in $free) {
+        $at = Get-Inputs $text $f[0] $f[1]
         # A button that already does something keeps it.
-        if ($at -and (Remove-Input $text $at $free[2]) -ceq $text) {
-            $text = $text.Insert($at, "`n$(Get-Input $free[2] 'key_press F24, Your shortcut')")
+        if ($at -and (Remove-Input $text $at $f[2]) -ceq $text) {
+            $text = $text.Insert($at, "`n$(Get-Chord $f[2] $f[3] 'Your shortcut')")
         }
     }
     $url = "autosave://$cfg\443510\$type.vdf".Replace('\', '\\')

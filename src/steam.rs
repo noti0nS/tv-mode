@@ -15,7 +15,7 @@ const CHORDS: &str = "443510";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Ready,
-    /// From TV Mode 0.1.0: Steam sees only the Xbox button in your own shortcuts.
+    /// From before 0.5.1: Xbox + B and your own shortcuts do not work in Big Picture.
     Old,
     Missing,
 }
@@ -83,7 +83,7 @@ fn part(cfg: &Path, kind: &str) -> Part {
     let chords = read(cfg.join(CHORDS).join(format!("{kind}.vdf")));
     if !autosaved(&set, DESKTOP) || !autosaved(&set, CHORDS) || !desktop.contains("F5, Keyboard") || !chords.contains("F6, Big Picture or desktop") {
         Part::Missing
-    } else if !chords.contains("F24, Your shortcut") {
+    } else if !chords.contains("F9, TV Mode menu") {
         Part::Old
     } else {
         Part::Ready
@@ -199,10 +199,10 @@ mod tests {
         let both = "\"controller_config\" { \"413080\" { \"autosave\" \"1\" } \"443510\" { \"autosave\" \"1\" } }";
         std::fs::write(dir.join("configset_controller_xbox360.vdf"), both).unwrap();
         std::fs::write(dir.join(DESKTOP).join("controller_xbox360.vdf"), "key_press F5, Keyboard").unwrap();
-        std::fs::write(dir.join(CHORDS).join("controller_xbox360.vdf"), "key_press F6, Big Picture or desktop key_press F24, Your shortcut").unwrap();
+        std::fs::write(dir.join(CHORDS).join("controller_xbox360.vdf"), "key_press F6, Big Picture or desktop key_press F9, TV Mode menu").unwrap();
         assert_eq!(part(&dir, "controller_xbox360"), Part::Ready);
         assert_eq!(part(&dir, "controller_xboxone"), Part::Missing);
-        std::fs::write(dir.join(CHORDS).join("controller_xbox360.vdf"), "key_press F6, Big Picture or desktop").unwrap();
+        std::fs::write(dir.join(CHORDS).join("controller_xbox360.vdf"), "key_press F6, Big Picture or desktop key_press F24, Your shortcut").unwrap();
         assert_eq!(part(&dir, "controller_xbox360"), Part::Old);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -2,7 +2,6 @@
 
 mod config;
 mod cover;
-mod ending;
 mod engine;
 mod games;
 mod games_page;
@@ -10,7 +9,7 @@ mod help;
 mod keyboard;
 mod note;
 mod overlay;
-mod panel;
+mod menu;
 mod room;
 mod shortcut_page;
 mod shortcuts;
@@ -47,7 +46,7 @@ fn main() {
         println!("{}", layout());
         return;
     }
-    // Draws what shows on the TV into a picture file: `--overlay panel out.bmp`. Nothing opens.
+    // Draws what shows on the TV into a picture file: `--overlay menu out.bmp`. Nothing opens.
     if let Some(i) = args.iter().position(|a| a == "--overlay") {
         let name = args.get(i + 1).map_or("", String::as_str);
         if let Err(e) = overlay_picture(name, args.get(i + 2).map_or("overlay.bmp", String::as_str)) {
@@ -189,33 +188,31 @@ fn layout() -> String {
 }
 
 fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
+    use engine::Place;
     use note::{Icon, Note};
-    use shortcuts::Button;
     let s = String::from;
-    let panel = |place: usize, sound: usize, game: bool| panel::Content {
-        title: s(if game { "Hollow Knight: Silksong" } else { "Big Picture" }),
+    let menu = |game: bool| menu::Content {
+        game: game.then(|| s("Hollow Knight: Silksong")),
         more: s(if game { "1 h 12 min" } else { "" }),
         battery: Some(2),
         clock: s("21:47"),
-        places: [&["Game"][..usize::from(game)], &["Big Picture", "Desktop"]].concat().into_iter().map(s).collect(),
-        place,
-        sounds: vec![s("Smart TV Pro"), s("JBL Quantum 360 Wireless Game")],
-        sound: Some(sound),
+        places: [&[Place::Game][..usize::from(game)], &[Place::BigPicture, Place::Desktop]].concat(),
+        here: 0,
+        sound: s("JBL Quantum 360 Wireless Game"),
+        sounds: 2,
         volume: Some(62),
-        keys: vec![(Button::Up, s("Snipping Tool")), (Button::B, s("End the session"))],
-        hint: s("Let go of Xbox to keep playing."),
     };
     let tell = |icon, title: &str, more: &str| note::picture(&Note::new(icon, title, more), path);
     let made = match name {
-        "panel" => panel::picture(&panel(0, 1, true), path),
-        "panel-desktop" => panel::picture(&panel(2, 0, true), path),
-        "panel-no-game" => panel::picture(&panel(0, 0, false), path),
-        "panel-many" => {
-            let mut p = panel(1, 1, true);
-            p.battery = Some(1);
-            p.title = s("A game whose name goes on for longer than anyone would ever want to read");
-            p.keys = shortcuts::BUTTONS.iter().map(|(b, n)| (*b, format!("Something on {n}"))).collect();
-            panel::picture(&p, path)
+        "menu" => menu::picture(&menu(true), (0, 0), path),
+        "menu-end" => menu::picture(&menu(true), (1, 1), path),
+        "menu-no-game" => menu::picture(&menu(false), (0, 1), path),
+        "menu-long" => {
+            let mut m = menu(true);
+            m.battery = Some(0);
+            m.game = Some(s("A game whose name goes on for longer than anyone would ever want to read on a TV"));
+            m.sound = s("An output with a name that is far too long to be shown whole");
+            menu::picture(&m, (0, 2), path)
         }
         "cover" => {
             let c = cover::Content {
@@ -225,8 +222,6 @@ fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
             };
             cover::picture(&c, path)
         }
-        "ending" => ending::picture(Some("Hollow Knight: Silksong"), path),
-        "ending-no-game" => ending::picture(None, path),
         "note" => tell(Icon::None, "Big Picture is not open", ""),
         "note-sound" => tell(Icon::Sound, "Sound is on the headset", "JBL Quantum 360 was turned on"),
         "note-no-sound" => tell(Icon::NoSound, "The headset is turned off", "The sound is on the TV"),

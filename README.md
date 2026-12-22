@@ -23,12 +23,12 @@ Anywhere, holding the Xbox button:
 
 | Press | Does |
 |---|---|
-| Hold Xbox | The panel: where you are, the sound, the volume, the battery and the time. With Big Picture closed, keep holding for 2 seconds to open it |
+| Hold Xbox | Big Picture on the TV, when it is closed. One second is enough |
 | Xbox + A | Desktop, or back to the game or Big Picture |
 | Xbox + X | Sound: TV or headset |
-| Xbox + B | End the session: back to the desk, sleep or turn off |
+| Xbox + B | The menu: where to go, the sound, the volume, the battery, the time, and how to end the session |
 
-In the panel, keep Xbox held and press A to choose between the game, Big Picture and the desktop, or X for the sound. Letting go takes you there.
+A tap opens the menu, and it stays: there is nothing to hold. Move with the D-pad or the left stick, A chooses, LB and RB turn the volume down and up, X switches the sound, and B closes it.
 
 On the desktop:
 
@@ -56,7 +56,7 @@ In the app, **Settings**, **Your shortcuts**, **Set up**. Seven combinations are
 - press keys, such as Ctrl+Shift+S
 - open a file, a folder, a site or a Steam game (`steam://rungameid/620`)
 
-They work everywhere, and changing them does not touch Steam. If you never changed Steam's own Xbox-button layout, Steam also uses some of these: holding Xbox + B for over 2 seconds closes the game, LT is the magnifier, and the D-pad controls recording.
+They work everywhere, and changing them does not touch Steam. If you never changed Steam's own Xbox-button layout, Steam also uses some of these on Xbox One and Series controllers: LT is the magnifier, and the D-pad controls recording. A shortcut on Xbox + B takes the place of the menu.
 
 ## On the sofa
 
@@ -79,9 +79,9 @@ TV Mode does these by itself. Each one can be turned off in **Settings**, **On t
 - **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
 - **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app's **Settings** and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
 - **Xbox + A opens Steam's quick access menu, or the layout says a controller "has a layout of its own"**: a desktop or Xbox button layout was made in Steam for that one controller, and Steam uses it in place of TV Mode's. Press **Install** beside **Steam controller layout**: it takes those out (they are backed up) so TV Mode's applies.
-- **The panel does not open, or shows behind the game**: the controller has to report its Xbox button (XInput mode), and nothing can be drawn over a game in exclusive full screen. Use borderless or windowed full screen in the game.
+- **Xbox + B does nothing in Big Picture, or opens Steam's menu**: your Steam layout is from before 0.5.1. Press **Update** beside **Steam controller layout**. The same goes for your own shortcuts.
+- **The menu shows behind the game**: nothing can be drawn over a game in exclusive full screen. Use borderless or windowed full screen in the game.
 - **Your settings were reset**: a `settings.json` that cannot be read at all is kept as `settings.unreadable.json` beside the new one. One bad value costs only that value.
-- **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Press **Update** beside **Steam controller layout**.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
 - **An update fails**: the reason is under **TV Mode version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
 - **Big Picture stays on the monitor**: choose your TV in the app (the words underlined in yellow), and keep **Move it to the TV by itself** on in **Settings**.
@@ -98,7 +98,7 @@ To remove it, turn off **Start with Windows** in the app's **Settings**, quit it
 
 ## The Steam buttons
 
-`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A and X. When Steam has no Xbox-button layout to build on, it uses TV Mode's own. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam. `TV Mode.exe --layout` says whether the layout is in place for each kind of controller.
+`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A, X and B. When Steam has no Xbox-button layout to build on, it uses TV Mode's own. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam. `TV Mode.exe --layout` says whether the layout is in place for each kind of controller.
 
 ## Build
 
@@ -107,7 +107,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
     cargo build --release
     cargo test
     target/release/tv-mode.exe --scene help --theme light --snap out.png   # dark without --theme; waiting, playing, tv-off, settings, help; all are in src/ui.rs
-    target/release/tv-mode.exe --overlay panel out.bmp       # what shows on the TV: panel, cover, ending, note-sound; all are in src/main.rs
+    target/release/tv-mode.exe --overlay menu out.bmp        # what shows on the TV: menu, cover, note-sound; all are in src/main.rs
     pwsh tools/Package.ps1                                   # the release zip, in target/package
 
 ## Code
@@ -119,7 +119,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window, its settings and help
 - `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
 - `src/games.rs`, `src/games_page.rs`: the installed games, the one running and its window, and the screen for each one's setup
-- `src/overlay.rs`: drawing over everything on the TV, used by `src/panel.rs` (holding Xbox), `src/cover.rs` (while the screens change), `src/ending.rs` (Xbox + B) and `src/note.rs` (short notices)
+- `src/overlay.rs`: drawing over everything on the TV, used by `src/menu.rs` (Xbox + B), `src/cover.rs` (while the screens change) and `src/note.rs` (short notices)
 - `src/steam.rs`: whether the Steam controller layout is in place, and installing it
 - `src/update.rs`: finding, downloading and installing a newer release
 - `steam/`: the controller buttons; `tools/`: the installer and the release package

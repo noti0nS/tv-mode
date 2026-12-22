@@ -90,8 +90,8 @@ What TV Mode does by itself on the sofa is under `sofa`, and all of it is on whe
 "sofa": { "ending": "Desk", "follow_headset": false }
 ```
 
-- On or off: `hold_start` (hold Xbox to open Big Picture), `wait_tv`, `cover` (the screen shown while things move), `panel` (holding Xbox), `bring_games`, `come_back` (after the TV blinks), `follow_headset`, `battery`, `say_problems`.
-- `ending` is what Xbox + B does: `Ask`, `Desk`, `Sleep` or `Off`. Their own shortcut on `B` comes first.
+- On or off: `hold_start` (hold Xbox to open Big Picture), `wait_tv`, `cover` (the screen shown while things move), `bring_games`, `come_back` (after the TV blinks), `follow_headset`, `battery`, `say_problems`.
+- `ending` is what Xbox + B does: `Ask` (the menu), `Desk`, `Sleep` or `Off`. Their own shortcut on `B` comes first.
 
 Each game's own picture and sound (`games`) is easier to choose in the program, under **Games**.
 
@@ -144,7 +144,7 @@ Then ask the person to do these, since only they can see and press them:
 
 1. In the window, check that the picture goes to the TV and where the sound goes. In **Settings**, check the two outputs under **Sound**, and turn on **Start with Windows** if they want it. Do not write that registry entry yourself.
 2. Open Big Picture. It should move to the TV.
-3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back. Hold **Xbox**: the panel opens, and closes when it is let go.
+3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back. Tap **Xbox + B** in Big Picture: the menu opens and stays, and **B** closes it.
 4. On the desktop, press **Y** with a text box selected: the floating keyboard opens.
 
 Finish by telling them the buttons (README.md, "Controller") and that **Controller** in the program lists them all.
@@ -157,9 +157,9 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | Xbox + A opens Steam's quick access menu while `--layout` shows `ready` | A layout made in Steam for that one controller replaces TV Mode's. `--layout` lists it under `own_layouts`; `Apply-SteamLayout.ps1` takes it out, with a backup |
 | Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
 | One of their own shortcuts does nothing | Open **Your shortcuts** and press **Try**. If that works, the controller is not reporting its Xbox button: use XInput mode |
-| One of their own shortcuts also brings Big Picture to the front | Their Steam layout is from 0.1.0, so Steam sees only the Xbox button. Run `Apply-SteamLayout.ps1` again |
-| Holding Xbox does nothing | The controller is not reporting its Xbox button (use XInput mode), or **Panel on the Xbox button** is off in **Settings**, **On the sofa** |
-| The panel or a notice does not show over a game | The game is in exclusive full screen. Choose borderless in its settings |
+| Xbox + B or one of their own shortcuts does nothing in Big Picture, or opens Steam's menu | Their Steam layout is from before 0.5.1 (`--layout` says `old`). In Big Picture, Steam hides the buttons from other programs, so the layout has to send keys. Run `Apply-SteamLayout.ps1` again |
+| Holding Xbox does not open Big Picture | The controller is not reporting its Xbox button (use XInput mode), or **Hold Xbox to start** is off in **Settings**, **On the sofa** |
+| The menu or a notice does not show over a game | The game is in exclusive full screen. Choose borderless in its settings |
 | A game stays on the monitor | Same: it keeps its own screen. Choose the TV in the game's picture settings |
 | "Another program is using one of these shortcuts" | Something else holds Ctrl+Alt+F5, F6, F7 or F8. The controller buttons send those keys, so close it or change its shortcut |
 | "The TV is not answering yet" | It is off. Big Picture moves by itself if it answers within 2 minutes |

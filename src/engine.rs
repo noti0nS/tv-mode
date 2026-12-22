@@ -6,7 +6,7 @@ use crate::shortcuts::{self, Action, Button, Task};
 use crate::steam;
 use crate::sys::{self, Screen};
 use crate::update::{self, Release, Update};
-use crate::{cover, ending, keyboard, overlay, panel};
+use crate::{cover, keyboard, menu, overlay};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -32,13 +32,15 @@ pub enum Cmd {
     CheckUpdate,
     /// Install the newer TV Mode that was found, and open its window.
     Update,
-    /// One of your own shortcuts.
+    /// Xbox + B or one of your own shortcuts, read from the controller.
     Run(Button),
+    /// The same, sent by Steam as keys. In Big Picture, Steam hides the buttons from others.
+    Sent(Button),
+    /// Chosen in the menu.
+    Go(Place),
     /// The Xbox button is held by itself, and then for longer.
     Held,
     HeldLong,
-    /// Another button was pressed after that.
-    Pressed(Press),
     LetGo,
     /// The controller went away with the button held.
     Lost,
@@ -50,13 +52,6 @@ pub enum Cmd {
     /// Look at the installed games again.
     Games,
     Quit,
-}
-
-/// The buttons that move the two cables in the panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Press {
-    A,
-    X,
 }
 
 /// How a session ends.
@@ -119,6 +114,28 @@ const KEY_START: i32 = 1;
 const KEY_SOUND: i32 = 2;
 const KEY_DESKTOP: i32 = 3;
 const KEY_KEYBOARD: i32 = 4;
+/// The first of `CHORDS`; the others follow.
+const KEY_CHORDS: i32 = 10;
+
+/// What Steam sends, with Ctrl and Alt, for Xbox and each of these. Keep in step with
+/// `steam/Apply-SteamLayout.ps1`.
+const CHORDS: [(Button, VIRTUAL_KEY); 7] = [
+    (Button::B, VK_F9),
+    (Button::Up, VK_F10),
+    (Button::Down, VK_F11),
+    (Button::Left, VK_F12),
+    (Button::Right, VK_F1),
+    (Button::RightStick, VK_F2),
+    (Button::LT, VK_F3),
+];
+
+/// How far apart the same press can come from the controller and from Steam.
+const SAME_PRESS: Duration = Duration::from_millis(600);
+
+/// The other half of a press that was already done.
+fn twice(last: Option<(Button, bool, Instant)>, b: Button, sent: bool, at: Instant) -> bool {
+    last.is_some_and(|(button, by_steam, t)| button == b && by_steam != sent && at.duration_since(t) < SAME_PRESS)
+}
 
 type Places = Vec<(String, i32, i32)>;
 
@@ -161,9 +178,9 @@ impl Resting {
     }
 }
 
-/// Where you can be. The panel shows them in this order.
+/// Where you can be. The menu shows them in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
+pub enum Place {
     Game,
     BigPicture,
     Desktop,
@@ -176,10 +193,12 @@ impl Place {
         if game { &ALL } else { &ALL[1..] }
     }
 
-    fn next(self, game: bool) -> Place {
-        let all = Self::all(game);
-        let at = all.iter().position(|p| *p == self).unwrap_or(0);
-        all[(at + 1) % all.len()]
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Game => "Game",
+            Place::BigPicture => "Big Picture",
+            Place::Desktop => "Desktop",
+        }
     }
 
     /// What Xbox + A goes to: the desktop, and from there back to where you were.
@@ -258,9 +277,10 @@ struct Engine<F: Fn(Out)> {
     reading: Option<Receiver<Vec<Game>>>,
     /// Where you were before the desktop.
     last_place: Place,
-    /// Where letting go of the Xbox button goes, and where you were when the panel opened.
-    panel: Option<(Place, Place)>,
-    panel_closed: Option<Instant>,
+    /// Where you were when the menu opened: it is in front itself.
+    menu_from: Place,
+    /// The last of Xbox + B and your shortcuts that was done, and whether Steam sent it.
+    ran: Option<(Button, bool, Instant)>,
     /// "Keep holding" is on screen.
     starting: bool,
     /// The session is being ended, since then.
@@ -299,8 +319,8 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
         library: Vec::new(),
         reading: None,
         last_place: Place::BigPicture,
-        panel: None,
-        panel_closed: None,
+        menu_from: Place::BigPicture,
+        ran: None,
         starting: false,
         ending: None,
         quit: false,
@@ -318,6 +338,7 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
 
     let mut free = claim_keys([false; 4]);
     e.snap.shortcuts_taken = free.contains(&false);
+    let mut chords = claim_chords([false; CHORDS.len()], &e.cfg);
 
     // A Big Picture that was open before us is left alone, unless we were mid-session.
     e.was_open = e.snap.big_picture.is_some();
@@ -347,16 +368,15 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
             let key = m.wParam.0 as i32;
-            // With the panel open, the same buttons move its cables, and are read directly.
-            let to_panel = e.panel.is_some() || e.panel_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
-            if to_panel && (key == KEY_SOUND || key == KEY_DESKTOP) {
-                continue;
-            }
             e.handle(match key {
                 KEY_START => Cmd::Start,
                 KEY_SOUND => Cmd::SwitchSound,
                 KEY_DESKTOP => Cmd::SwitchDesktop,
-                _ => Cmd::Keyboard,
+                KEY_KEYBOARD => Cmd::Keyboard,
+                k => match CHORDS.get((k - KEY_CHORDS) as usize) {
+                    Some((b, _)) => Cmd::Sent(*b),
+                    None => continue,
+                },
             });
         }
         if Instant::now() >= next {
@@ -365,14 +385,15 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
                 free = claim_keys(free);
                 e.snap.shortcuts_taken = free.contains(&false);
             }
+            chords = claim_chords(chords, &e.cfg);
             next = Instant::now() + Duration::from_millis(750);
         }
-        if e.panel.is_some() {
-            panel::show(e.panel_content());
+        if menu::is_open() {
+            menu::update(e.menu_content());
         }
         e.publish();
     }
-    panel::close();
+    menu::close();
     cover::close();
     if e.snap.active {
         e.put_back();
@@ -384,6 +405,22 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
 fn claim_keys(mut ours: [bool; 4]) -> [bool; 4] {
     for (i, (id, key)) in [(KEY_START, VK_F7), (KEY_SOUND, VK_F8), (KEY_DESKTOP, VK_F6), (KEY_KEYBOARD, VK_F5)].into_iter().enumerate() {
         ours[i] = ours[i] || unsafe { RegisterHotKey(None, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key.0 as u32) }.is_ok();
+    }
+    ours
+}
+
+/// The same for the keys of `CHORDS`, but only the ones that do something here. Without them the
+/// controller is still read directly, so a program that has one already is no problem to tell about.
+fn claim_chords(mut ours: [bool; CHORDS.len()], cfg: &Config) -> [bool; CHORDS.len()] {
+    for (i, (button, key)) in CHORDS.into_iter().enumerate() {
+        let id = KEY_CHORDS + i as i32;
+        let used = cfg.shortcuts.iter().any(|s| s.button == button) || (button == Button::B && cfg.sofa.ending != Ending::Off);
+        if used && !ours[i] {
+            ours[i] = unsafe { RegisterHotKey(None, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, key.0 as u32) }.is_ok();
+        } else if !used && ours[i] {
+            let _ = unsafe { UnregisterHotKey(None, id) };
+            ours[i] = false;
+        }
     }
     ours
 }
@@ -452,7 +489,7 @@ impl<F: Fn(Out)> Engine<F> {
 
     fn apply_config(&self) {
         let c = &self.cfg;
-        let wanted = !c.shortcuts.is_empty() || c.sofa.panel || c.sofa.hold_start || c.sofa.ending != Ending::Off;
+        let wanted = !c.shortcuts.is_empty() || c.sofa.hold_start || c.sofa.ending != Ending::Off;
         shortcuts::WANTED.store(wanted, SeqCst);
         keyboard::set_look(c.keyboard);
     }
@@ -506,12 +543,7 @@ impl<F: Fn(Out)> Engine<F> {
                 self.go(at.other(self.last_place, game));
             }
             Cmd::Held => {
-                if self.here() {
-                    if self.cfg.sofa.panel {
-                        let at = self.place();
-                        self.panel = Some((at, at));
-                    }
-                } else if self.cfg.sofa.hold_start && !self.cfg.tv.is_empty() && self.asked.is_none() {
+                if !self.here() && self.cfg.sofa.hold_start && !self.cfg.tv.is_empty() && self.asked.is_none() {
                     self.starting = true;
                     self.say(Icon::Picture, "Keep holding to open Big Picture", "");
                 }
@@ -521,31 +553,7 @@ impl<F: Fn(Out)> Engine<F> {
                     self.handle(Cmd::Start);
                 }
             }
-            Cmd::Pressed(p) => {
-                self.starting = false;
-                let game = self.game_window().is_some();
-                match (p, &mut self.panel) {
-                    (Press::A, Some((to, _))) => *to = to.next(game),
-                    (Press::X, Some(_)) => {
-                        let r = self.set_sound(self.other_sound());
-                        self.keep_and_say(r, Icon::NoSound);
-                        self.read();
-                    }
-                    _ => {}
-                }
-            }
-            Cmd::LetGo => {
-                self.starting = false;
-                if let Some((to, from)) = self.close_panel()
-                    && to != from
-                {
-                    self.go(to);
-                }
-            }
-            Cmd::Lost => {
-                self.starting = false;
-                self.close_panel();
-            }
+            Cmd::LetGo | Cmd::Lost => self.starting = false,
             Cmd::StayHere => self.waiting = None,
             Cmd::Cancel => {
                 self.asked = None;
@@ -558,7 +566,6 @@ impl<F: Fn(Out)> Engine<F> {
                 }
             }
             Cmd::End(how) => {
-                self.close_panel();
                 self.waiting = None;
                 if self.closes_big_picture(how) && sys::big_picture().is_some() {
                     sys::close_big_picture();
@@ -581,13 +588,26 @@ impl<F: Fn(Out)> Engine<F> {
                 Update::New(r) | Update::Failed(_, Some(r)) => self.get(r, false),
                 _ => {}
             },
-            Cmd::Run(button) => {
-                self.close_panel();
+            Cmd::Go(to) => {
+                if self.menu_from != Place::Desktop {
+                    self.last_place = self.menu_from;
+                }
+                self.go(to);
+            }
+            Cmd::Run(button) | Cmd::Sent(button) => {
+                let sent = matches!(cmd, Cmd::Sent(_));
                 self.starting = false;
+                if twice(self.ran, button, sent, Instant::now()) || menu::is_open() {
+                    return;
+                }
+                self.ran = Some((button, sent, Instant::now()));
                 let Some(s) = self.cfg.shortcuts.iter().find(|s| s.button == button).cloned() else {
                     if button == Button::B && self.here() {
                         match self.cfg.sofa.ending {
-                            Ending::Ask => ending::ask(self.snap.game.clone(), self.tx.clone()),
+                            Ending::Ask => {
+                                self.menu_from = self.place();
+                                menu::open(self.menu_content(), self.tx.clone());
+                            }
                             Ending::Desk => self.handle(Cmd::End(End::Desk)),
                             Ending::Sleep => self.handle(Cmd::End(End::Sleep)),
                             Ending::Off => {}
@@ -669,48 +689,19 @@ impl<F: Fn(Out)> Engine<F> {
         }
     }
 
-    fn close_panel(&mut self) -> Option<(Place, Place)> {
-        let was = self.panel.take()?;
-        self.panel_closed = Some(Instant::now());
-        panel::close();
-        Some(was)
-    }
-
-    fn panel_content(&self) -> panel::Content {
-        let (to, from) = self.panel.unwrap_or((Place::Desktop, Place::Desktop));
-        let game = self.game_window().is_some();
-        let all = Place::all(game);
-        let sounds: Vec<_> = [&self.cfg.tv_audio, &self.cfg.headset_audio].into_iter().filter(|n| !n.is_empty()).collect();
-        let mut keys: Vec<_> = self.cfg.shortcuts.iter().map(|s| (s.button, s.name.clone())).collect();
-        if self.cfg.sofa.ending != Ending::Off && !keys.iter().any(|k| k.0 == Button::B) {
-            keys.push((Button::B, "End the session".into()));
-        }
-        let hint = match (to, to == from) {
-            (Place::Game, true) => "Let go of Xbox to keep playing.",
-            (Place::Game, false) => "Let go of Xbox to go to the game.",
-            (_, true) => "Let go of Xbox to close this.",
-            (Place::BigPicture, false) if game => "Let go of Xbox to go to Big Picture. The game stays open.",
-            (Place::BigPicture, false) => "Let go of Xbox to go to Big Picture.",
-            (Place::Desktop, false) if game => "Let go of Xbox to go to the desktop. The game stays open.",
-            (Place::Desktop, false) => "Let go of Xbox to go to the desktop.",
-        };
-        let name = |p: &Place| match p {
-            Place::Game => "Game".to_string(),
-            Place::BigPicture => "Big Picture".to_string(),
-            Place::Desktop => "Desktop".to_string(),
-        };
-        panel::Content {
-            title: self.snap.game.clone().unwrap_or_else(|| "Big Picture".into()),
+    fn menu_content(&self) -> menu::Content {
+        let places = Place::all(self.game_window().is_some()).to_vec();
+        let sounds = [&self.cfg.tv_audio, &self.cfg.headset_audio].into_iter().filter(|n| !n.is_empty()).count();
+        menu::Content {
+            game: self.snap.game.clone(),
             more: self.playing.as_ref().map(|p| for_how_long(p.since.elapsed())).unwrap_or_default(),
             battery: keyboard::battery(),
             clock: sys::clock(),
-            places: all.iter().map(name).collect(),
-            place: all.iter().position(|p| *p == to).unwrap_or(0),
-            sound: sounds.iter().position(|n| Some(*n) == self.snap.output.as_ref()),
-            sounds: sounds.iter().map(|n| short(n).to_string()).collect(),
+            here: places.iter().position(|p| *p == self.menu_from).unwrap_or(0),
+            places,
+            sound: short(self.snap.output.as_deref().unwrap_or_default()).into(),
+            sounds,
             volume: sys::volume(),
-            keys,
-            hint: hint.into(),
         }
     }
 
@@ -729,7 +720,7 @@ impl<F: Fn(Out)> Engine<F> {
 
     /// Nothing would be lost by TV Mode closing for a moment.
     fn idle(&self) -> bool {
-        !self.here() && self.asked.is_none() && self.ending.is_none() && !keyboard::is_open() && !ending::is_open()
+        !self.here() && self.asked.is_none() && self.ending.is_none() && !keyboard::is_open() && !menu::is_open()
     }
 
     fn get(&mut self, r: Release, quiet: bool) {
@@ -1350,10 +1341,27 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_goes_round_the_places_there_are() {
-        use Place::*;
-        assert_eq!([Game.next(true), BigPicture.next(true), Desktop.next(true)], [BigPicture, Desktop, Game]);
-        assert_eq!([BigPicture.next(false), Desktop.next(false)], [Desktop, BigPicture]);
+    fn a_press_seen_twice_is_done_once() {
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        // Read from the controller, and then sent by Steam.
+        assert!(!twice(None, Button::B, false, t));
+        assert!(twice(Some((Button::B, false, t)), Button::B, true, ms(80)));
+        // Pressed again quickly, another button, or much later.
+        assert!(!twice(Some((Button::B, false, t)), Button::B, false, ms(300)));
+        assert!(!twice(Some((Button::B, false, t)), Button::Up, true, ms(80)));
+        assert!(!twice(Some((Button::B, true, t)), Button::B, false, ms(700)));
+    }
+
+    #[test]
+    fn steam_sends_the_keys_that_are_waited_for() {
+        let layout = include_str!("../steam/Apply-SteamLayout.ps1");
+        for (b, name) in shortcuts::BUTTONS {
+            let mut keys = CHORDS.iter().filter(|c| c.0 == b);
+            let key = keys.next().unwrap().1.0 - VK_F1.0 + 1;
+            assert!(keys.next().is_none());
+            assert!(layout.contains(&format!("'F{key}') # {name}")), "{name}");
+        }
     }
 
     #[test]

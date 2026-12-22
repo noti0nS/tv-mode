@@ -1,7 +1,7 @@
 //! Your own shortcuts: the Xbox button held with another one opens a program or does something.
 //! The controller is read directly, so changing them never touches Steam.
-use crate::engine::{Cmd, Press};
-use crate::{ending, keyboard, note, sys};
+use crate::engine::Cmd;
+use crate::{keyboard, menu, note, sys};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::Sender;
@@ -111,9 +111,10 @@ fn pressed(was: &keyboard::Pad, now: &keyboard::Pad) -> Option<Button> {
     BUTTONS.iter().map(|b| b.0).find(|b| b.held(now) && !b.held(was))
 }
 
-/// How long the Xbox button is held by itself before the panel opens, and before Big Picture does.
+/// How long the Xbox button is held by itself before it is noticed, and before Big Picture opens.
+/// Some controllers turn off when it is held for about 3 seconds, so this stays well below.
 const HELD: Duration = Duration::from_millis(500);
-const HELD_LONG: Duration = Duration::from_secs(2);
+const HELD_LONG: Duration = Duration::from_millis(1200);
 
 /// Follows the Xbox button from when it goes down to when it comes up.
 #[derive(Default)]
@@ -149,13 +150,6 @@ impl Hold {
             return None;
         }
         self.done |= others;
-        let went = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| pad.buttons & b.0 != 0 && was.is_some_and(|w| w.buttons & b.0 == 0);
-        if went(XINPUT_GAMEPAD_A) {
-            return Some(Cmd::Pressed(Press::A));
-        }
-        if went(XINPUT_GAMEPAD_X) {
-            return Some(Cmd::Pressed(Press::X));
-        }
         if !self.done && at.duration_since(since) >= HELD_LONG {
             self.done = true;
             return Some(Cmd::HeldLong);
@@ -169,8 +163,8 @@ pub fn watch(tx: Sender<Cmd>) {
         let mut was: Option<keyboard::Pad> = None;
         let mut hold = Hold::default();
         loop {
-            // The keyboard and the question at the end have the controller to themselves.
-            let busy = keyboard::is_open() || ending::is_open();
+            // The keyboard and the menu have the controller to themselves.
+            let busy = keyboard::is_open() || menu::is_open();
             let now = if WANTED.load(SeqCst) { keyboard::read_pad() } else { None };
             let held = if busy {
                 std::mem::take(&mut hold).told.then_some(Cmd::Lost)
@@ -261,7 +255,10 @@ fn press(keys: &[VIRTUAL_KEY]) {
         let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) } as u16;
         INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, ..Default::default() } } }
     };
-    let all: Vec<INPUT> = keys.iter().map(|k| input(*k, false)).chain(keys.iter().rev().map(|k| input(*k, true))).collect();
+    // Steam sends a shortcut as Ctrl, Alt and one more, and they stay down until the button is let
+    // go: Win + D with Ctrl held is something else.
+    let held = [VK_LCONTROL, VK_LMENU].into_iter().filter(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+    let all: Vec<INPUT> = held.map(|k| input(k, true)).chain(keys.iter().map(|k| input(*k, false))).chain(keys.iter().rev().map(|k| input(*k, true))).collect();
     unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
 }
 
@@ -410,8 +407,6 @@ mod tests {
                     None => "",
                     Some(Cmd::Held) => "held",
                     Some(Cmd::HeldLong) => "long",
-                    Some(Cmd::Pressed(Press::A)) => "A",
-                    Some(Cmd::Pressed(Press::X)) => "X",
                     Some(Cmd::LetGo) => "go",
                     Some(Cmd::Lost) => "lost",
                     _ => "?",
@@ -421,14 +416,14 @@ mod tests {
             }
         };
         let (no, x) = (Some(0), Some(keyboard::XBOX));
-        let (a, xx) = (Some(keyboard::XBOX | XINPUT_GAMEPAD_A.0), Some(keyboard::XBOX | XINPUT_GAMEPAD_X.0));
-        run(no, &[(0, x, ""), (400, x, ""), (500, x, "held"), (900, x, ""), (2000, x, "long"), (2500, x, ""), (2600, no, "go")]);
+        let a = Some(keyboard::XBOX | XINPUT_GAMEPAD_A.0);
+        run(no, &[(0, x, ""), (400, x, ""), (500, x, "held"), (900, x, ""), (1200, x, "long"), (1500, x, ""), (1600, no, "go")]);
         // A short press is Steam's.
         run(no, &[(0, x, ""), (300, no, ""), (900, no, "")]);
         // A shortcut is not a hold.
         run(no, &[(0, x, ""), (200, a, ""), (300, x, ""), (900, x, ""), (1000, no, "")]);
-        // In the panel, A and X move the cables, and the long hold no longer counts.
-        run(no, &[(0, x, ""), (500, x, "held"), (600, a, "A"), (650, a, ""), (700, x, ""), (800, xx, "X"), (2500, x, ""), (2600, no, "go")]);
+        // Nor is one pressed after the hold was noticed.
+        run(no, &[(0, x, ""), (500, x, "held"), (600, a, ""), (700, x, ""), (2500, x, ""), (2600, no, "go")]);
         run(no, &[(0, x, ""), (500, x, "held"), (900, None, "lost"), (1000, x, ""), (2000, x, "")]);
         // The press that turns the controller on.
         run(None, &[(100, x, ""), (3000, x, ""), (3100, no, "")]);
