@@ -1,6 +1,7 @@
 //! Your own shortcuts: the Xbox button held with another one opens a program or does something.
 //! The controller is read directly, so changing them never touches Steam.
 use crate::engine::{Cmd, Press};
+use crate::i18n::{t, tf};
 use crate::{ending, keyboard, note, sys};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -28,18 +29,18 @@ pub enum Button {
 }
 
 pub const BUTTONS: [(Button, &str); 7] = [
-    (Button::Up, "D-pad up"),
-    (Button::Down, "D-pad down"),
-    (Button::Left, "D-pad left"),
-    (Button::Right, "D-pad right"),
+    (Button::Up, crate::tn!("D-pad up")),
+    (Button::Down, crate::tn!("D-pad down")),
+    (Button::Left, crate::tn!("D-pad left")),
+    (Button::Right, crate::tn!("D-pad right")),
     (Button::B, "B"),
-    (Button::RightStick, "Right stick press"),
+    (Button::RightStick, crate::tn!("Right stick press")),
     (Button::LT, "LT"),
 ];
 
 impl Button {
     pub fn label(self) -> &'static str {
-        BUTTONS.iter().find(|b| b.0 == self).map_or("", |b| b.1)
+        t(BUTTONS.iter().find(|b| b.0 == self).map_or("", |b| b.1))
     }
     fn held(self, pad: &keyboard::Pad) -> bool {
         let flag = match self {
@@ -79,16 +80,16 @@ pub enum Task {
 }
 
 pub const TASKS: [(Task, &str); 10] = [
-    (Task::Screenshot, "Capture part of the screen"),
-    (Task::ShowDesktop, "Show the desktop"),
-    (Task::CloseWindow, "Close the window in front"),
-    (Task::TaskManager, "Open Task Manager"),
-    (Task::BigPicture, "Big Picture on the TV"),
-    (Task::Keyboard, "Controller keyboard"),
-    (Task::PlayPause, "Play or pause"),
-    (Task::Mute, "Mute"),
-    (Task::Lock, "Lock the PC"),
-    (Task::Sleep, "Put the PC to sleep"),
+    (Task::Screenshot, crate::tn!("Capture part of the screen")),
+    (Task::ShowDesktop, crate::tn!("Show the desktop")),
+    (Task::CloseWindow, crate::tn!("Close the window in front")),
+    (Task::TaskManager, crate::tn!("Open Task Manager")),
+    (Task::BigPicture, crate::tn!("Big Picture on the TV")),
+    (Task::Keyboard, crate::tn!("Controller keyboard")),
+    (Task::PlayPause, crate::tn!("Play or pause")),
+    (Task::Mute, crate::tn!("Mute")),
+    (Task::Lock, crate::tn!("Lock the PC")),
+    (Task::Sleep, crate::tn!("Put the PC to sleep")),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +97,13 @@ pub struct Shortcut {
     pub button: Button,
     pub name: String,
     pub action: Action,
+}
+
+impl Shortcut {
+    /// Its name as shown: one of TV Mode's own actions is saved in English.
+    pub fn shown(&self) -> &str {
+        if matches!(self.action, Action::Do(_)) { crate::i18n::t(&self.name) } else { &self.name }
+    }
 }
 
 // ---------- Watching the controller ----------
@@ -199,16 +207,16 @@ pub fn watch(tx: Sender<Cmd>) {
 pub fn run(s: &Shortcut) {
     match &s.action {
         Action::Open(target) => {
-            note::show(format!("Opening {}", s.name));
+            note::show(tf("Opening {name}", &[("name", &s.name)]));
             open(target.clone(), s.name.clone());
         }
         Action::Keys(keys) => match parse_keys(keys) {
             Some(k) => press(&k),
-            None => note::show("These keys are not valid".into()),
+            None => note::show(t("These keys are not valid").into()),
         },
-        Action::Do(t) => unsafe {
-            match t {
-                Task::Screenshot => open("ms-screenclip:".into(), "the capture tool".into()),
+        Action::Do(task) => unsafe {
+            match task {
+                Task::Screenshot => open("ms-screenclip:".into(), t("the capture tool").into()),
                 Task::ShowDesktop => press(&[VK_LWIN, VIRTUAL_KEY(b'D' as u16)]),
                 Task::CloseWindow => {
                     let h = GetForegroundWindow();
@@ -216,7 +224,7 @@ pub fn run(s: &Shortcut) {
                         let _ = PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
                     }
                 }
-                Task::TaskManager => open("taskmgr.exe".into(), "Task Manager".into()),
+                Task::TaskManager => open("taskmgr.exe".into(), t("Task Manager").into()),
                 Task::PlayPause => press(&[VK_MEDIA_PLAY_PAUSE]),
                 Task::Mute => press(&[VK_VOLUME_MUTE]),
                 Task::Lock => {
@@ -242,7 +250,7 @@ pub fn open(target: String, name: String) {
         let rc = ShellExecuteW(None, w!("open"), PCWSTR(file.as_ptr()), None, folder, SW_SHOWNORMAL);
         // 5: the person said no to the administrator question.
         if rc.0 as isize <= 32 && rc.0 as isize != 5 {
-            note::show(format!("Could not open {name}"));
+            note::show(tf("Could not open {name}", &[("name", &name)]));
         }
     });
 }

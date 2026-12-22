@@ -2,6 +2,7 @@
 //! other buttons do. A cable runs from A to the place on the TV and from X to the sound, as in
 //! the room. It takes no focus and blocks nothing: Steam already keeps the buttons pressed
 //! together with the Xbox button for itself.
+use crate::i18n::t;
 use crate::overlay::*;
 use crate::shortcuts::Button;
 use std::sync::Mutex;
@@ -94,7 +95,7 @@ fn draw(c: &Canvas, p: &Content) -> Result<()> {
     c.text(&p.clock, rect(right - clock, 32.0, clock, 38.0), 30.0, 600, At::Right, INK)?;
     let mut side = right - clock - 28.0;
     if let Some(b) = p.battery {
-        let says = ["Controller almost empty", "Controller low", "Controller half full", "Controller full"][b.min(3) as usize];
+        let says = [t("Controller almost empty"), t("Controller low"), t("Controller half full"), t("Controller full")][b.min(3) as usize];
         let wide = c.measure(says, 19.0, 400)? + 2.0;
         side -= wide;
         c.text(says, rect(side, 32.0, wide, 38.0), 19.0, 400, At::Left, if b <= 1 { WARN } else { INK_2 })?;
@@ -175,7 +176,12 @@ fn keys(c: &Canvas, x: f32, right: f32, p: &Content) -> Result<()> {
                 dpad(c, x + pill / 2.0, y + high / 2.0, high * 0.2, *button)?;
             }
         }
-        c.text(name, rect(x + pill + 12.0, y, wide - pill - 24.0, high), if columns == 1 { 19.0 } else { 16.0 }, 400, At::Left, INK)?;
+        let (room, mut size) = (wide - pill - 24.0, if columns == 1 { 19.0 } else { 16.0 });
+        // Other languages run longer: smaller letters before the name is cut.
+        if crate::i18n::code() != "en" {
+            size *= (room / c.measure(name, size, 400)?.max(room)).max(0.75);
+        }
+        c.text(name, rect(x + pill + 12.0, y, room, high), size, 400, At::Left, INK)?;
         i += 1;
     }
     Ok(())

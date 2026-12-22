@@ -1,5 +1,6 @@
 //! The Windows side: screens, sound outputs, the Big Picture window and sign-in start.
 use crate::config::Mode;
+use crate::i18n::{t, tf};
 use std::collections::HashMap;
 use std::os::windows::process::CommandExt;
 use windows::Win32::Devices::Display::*;
@@ -55,13 +56,13 @@ fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Layout, String> {
         let (mut np, mut nm) = (0u32, 0u32);
         let rc = GetDisplayConfigBufferSizes(which, &mut np, &mut nm);
         if rc != ERROR_SUCCESS {
-            return Err(format!("Could not read the screens (code {}).", rc.0));
+            return Err(tf("Could not read the screens (code {code}).", &[("code", &rc.0.to_string())]));
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
         let rc = QueryDisplayConfig(which, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None);
         if rc != ERROR_SUCCESS {
-            return Err(format!("Could not read the screens (code {}).", rc.0));
+            return Err(tf("Could not read the screens (code {code}).", &[("code", &rc.0.to_string())]));
         }
         paths.truncate(np as usize);
         modes.truncate(nm as usize);
@@ -103,7 +104,7 @@ fn describe(path: &DISPLAYCONFIG_PATH_INFO) -> Option<(String, String, String, u
         let mut parts = device.split('#').skip(1);
         let (model, place) = (parts.next()?.to_string(), parts.next().unwrap_or_default().to_string());
         let name = wide(&t.monitorFriendlyDeviceName);
-        let name = if name.is_empty() { "Screen".into() } else { name };
+        let name = if name.is_empty() { crate::i18n::t("Screen").into() } else { name };
         Some((model, place, name, path.sourceInfo.Anonymous.modeInfoIdx as usize))
     }
 }
@@ -155,7 +156,7 @@ fn set_layout(to: &[(String, i32, i32)], only: bool, how: SET_DISPLAY_CONFIG_FLA
     let flags = how | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
     match unsafe { SetDisplayConfig(Some(&keep), Some(&modes), flags) } {
         0 => Ok(()),
-        rc => Err(format!("Windows refused the screen change (code {rc}).")),
+        rc => Err(tf("Windows refused the screen change (code {code}).", &[("code", &rc.to_string())])),
     }
 }
 
@@ -232,8 +233,8 @@ fn worth_showing(mut all: Vec<Mode>) -> Vec<Mode> {
 
 /// Until it is changed again. Windows does not keep it for the next time it starts.
 pub fn set_mode(id: &str, to: Mode) -> Result<(), String> {
-    let device = device_of(id).ok_or("The TV was not found.")?;
-    let mut d = read_mode(&device, ENUM_CURRENT_SETTINGS).ok_or("Could not read the picture on the TV.")?;
+    let device = device_of(id).ok_or(t("The TV was not found."))?;
+    let mut d = read_mode(&device, ENUM_CURRENT_SETTINGS).ok_or(t("Could not read the picture on the TV."))?;
     if mode_of(&d) == to {
         return Ok(());
     }
@@ -243,7 +244,7 @@ pub fn set_mode(id: &str, to: Mode) -> Result<(), String> {
         ChangeDisplaySettingsExW(&device, Some(&d), None, CDS_TEST, None) == DISP_CHANGE_SUCCESSFUL
             && ChangeDisplaySettingsExW(&device, Some(&d), None, CDS_TYPE(0), None) == DISP_CHANGE_SUCCESSFUL
     };
-    ok.then_some(()).ok_or_else(|| format!("The TV did not accept {to}."))
+    ok.then_some(()).ok_or_else(|| tf("The TV did not accept {picture}.", &[("picture", &to.to_string())]))
 }
 
 /// Whether HDR is on. None when the screen has none.
@@ -262,11 +263,11 @@ pub fn hdr(id: &str) -> Option<bool> {
 
 pub fn set_hdr(id: &str, on: bool) -> Result<(), String> {
     match hdr(id) {
-        None => return Err("The TV has no HDR, or it is off in the TV's own menu.".into()),
+        None => return Err(t("The TV has no HDR, or it is off in the TV's own menu.").into()),
         Some(now) if now == on => return Ok(()),
         _ => {}
     }
-    let path = path_of(id).ok_or("The TV was not found.")?;
+    let path = path_of(id).ok_or(t("The TV was not found."))?;
     let mut c = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE::default();
     c.header.r#type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE;
     c.header.size = size_of::<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>() as u32;
@@ -275,7 +276,7 @@ pub fn set_hdr(id: &str, on: bool) -> Result<(), String> {
     c.Anonymous.value = on as u32;
     match unsafe { DisplayConfigSetDeviceInfo(&c.header) } {
         0 => Ok(()),
-        rc => Err(format!("Windows refused to change HDR (code {rc}).")),
+        rc => Err(tf("Windows refused to change HDR (code {code}).", &[("code", &rc.to_string())])),
     }
 }
 
@@ -349,7 +350,7 @@ pub fn outputs() -> Result<Vec<(String, String)>, String> {
             Ok(out)
         }
     };
-    read().map_err(|e| format!("Could not read the sound outputs: {}", e.message()))
+    read().map_err(|e| tf("Could not read the sound outputs: {error}", &[("error", &e.message())]))
 }
 
 pub fn default_output() -> Option<String> {
@@ -365,7 +366,7 @@ pub fn set_default_output(id: &str) -> Result<(), String> {
             policy
                 .set_default_endpoint(PCWSTR(id.as_ptr()), role)
                 .ok()
-                .map_err(|e| format!("Windows refused the sound change: {}", e.message()))?;
+                .map_err(|e| tf("Windows refused the sound change: {error}", &[("error", &e.message())]))?;
         }
     }
     Ok(())
@@ -557,7 +558,7 @@ pub fn set_starts_with_windows(on: bool) -> Result<(), String> {
     if rc == ERROR_SUCCESS || (!on && rc == ERROR_FILE_NOT_FOUND) {
         Ok(())
     } else {
-        Err(format!("Could not change the sign-in setting (code {}).", rc.0))
+        Err(tf("Could not change the sign-in setting (code {code}).", &[("code", &rc.0.to_string())]))
     }
 }
 

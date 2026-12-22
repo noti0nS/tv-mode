@@ -1,4 +1,5 @@
 //! Settings and the saved "before" state, kept as JSON beside the program.
+use crate::i18n::tf;
 use crate::shortcuts::Shortcut;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -94,7 +95,8 @@ pub struct Mode {
 
 impl std::fmt::Display for Mode {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} × {} at {} Hz", self.w, self.h, self.hz)
+        let (w, h, hz) = (self.w.to_string(), self.h.to_string(), self.hz.to_string());
+        f.write_str(&tf("{w} × {h} at {hz} Hz", &[("w", &w), ("h", &h), ("hz", &hz)]))
     }
 }
 
@@ -150,6 +152,8 @@ pub struct Config {
     /// Install a newer release by itself, while Big Picture is closed.
     pub auto_update: bool,
     pub theme: Theme,
+    /// A code from `i18n::LANGUAGES`, such as `pt-BR`. Empty or `System`: as Windows is set.
+    pub language: String,
     pub sofa: Sofa,
     #[serde(deserialize_with = "readable")]
     pub games: Vec<GameSetup>,
@@ -212,6 +216,7 @@ impl Default for Config {
             keyboard: KeyboardLook::default(),
             auto_update: true,
             theme: Theme::System,
+            language: String::new(),
             sofa: Sofa::default(),
             games: Vec::new(),
         }
@@ -309,7 +314,7 @@ fn sorted_out(v: Value) -> Config {
 pub fn save<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     let new = file(&format!("{name}.new"));
-    std::fs::write(&new, json).and_then(|_| std::fs::rename(&new, file(name))).map_err(|e| format!("Could not save {name}: {e}"))
+    std::fs::write(&new, json).and_then(|_| std::fs::rename(&new, file(name))).map_err(|e| tf("Could not save {name}: {error}", &[("name", name), ("error", &e.to_string())]))
 }
 
 pub fn remove(name: &str) {

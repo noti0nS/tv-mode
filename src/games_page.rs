@@ -2,6 +2,7 @@
 //! as a sentence whose underlined words can be changed, as on the first screen.
 use crate::config::{GameSetup, Mode, Sound};
 use crate::engine::{Cmd, short};
+use crate::i18n::{self, t, tf};
 use crate::room::{Underline, word};
 use crate::theme::*;
 use crate::ui::{App, setting, toggle};
@@ -70,30 +71,30 @@ fn change(a: &mut App, app: u32, f: impl FnOnce(&mut GameSetup)) {
 
 /// "120 Hz, HDR, headset".
 fn summary(g: Option<&GameSetup>) -> String {
-    let Some(g) = g else { return "As usual".into() };
+    let Some(g) = g else { return t("As usual").into() };
     let mut all = Vec::new();
     if let Some(m) = g.picture {
         all.push(format!("{}p, {} Hz", m.h, m.hz));
     }
     match g.hdr {
         Some(true) => all.push("HDR".into()),
-        Some(false) => all.push("HDR off".into()),
+        Some(false) => all.push(t("HDR off").into()),
         None => {}
     }
     match g.sound {
-        Sound::Tv => all.push("TV sound".into()),
-        Sound::Headset => all.push("headset".into()),
+        Sound::Tv => all.push(t("TV sound").into()),
+        Sound::Headset => all.push(t("headset").into()),
         Sound::Leave => {}
     }
     if let Some((name, _)) = &g.also {
         all.push(name.clone());
     }
     if all.is_empty() {
-        return if g.bring { "Brought to the TV" } else { "Stays where it opens" }.into();
+        return if g.bring { t("Brought to the TV") } else { t("Stays where it opens") }.into();
     }
     let mut s = all.join(", ");
-    if let Some(c) = s.get(..1) {
-        s = c.to_uppercase() + &s[1..];
+    if let Some(c) = s.chars().next() {
+        s = c.to_uppercase().collect::<String>() + &s[c.len_utf8()..];
     }
     s
 }
@@ -120,13 +121,13 @@ pub fn view(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 .w(0.0)
                 .grow(1.0)
                 .gap(4.0)
-                .child(text("Games").font(headline()).color(*INK))
-                .child(text("Each one can have its own picture, sound and companion. The rest open as usual.").font(body()).color(*INK_2)),
+                .child(text(t("Games")).font(headline()).color(*INK))
+                .child(text(t("Each one can have its own picture, sound and companion. The rest open as usual.")).w_full().wrap().font(body()).color(*INK_2)),
         )
-        .child(Button::new("Back").variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(close).build(k).key("games-back"));
+        .child(Button::new(t("Back")).variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(close).build(k).key("games-back"));
     let page = col().key("games").w_full().h_full().pt(12.0).gap(24.0).child(head);
     let Some((app, name)) = all.iter().find(|g| Some(g.0) == s.games.chosen).or(all.first()).cloned() else {
-        return page.child(text("No Steam game was found on this PC. Install one, and it shows here.").font(body()).color(*INK_2));
+        return page.child(text(t("No Steam game was found on this PC. Install one, and it shows here.")).w_full().wrap().font(body()).color(*INK_2));
     };
     let mut list = col().w_full().gap(4.0).pb(24.0);
     for (id, name) in &all {
@@ -180,40 +181,125 @@ fn panel() -> El {
     col().w_full().max_h(476.0).h_full().px(32.0).py(28.0).radius(16.0).fill(*PANEL).border(1.0, line())
 }
 
-fn sentence(s: &App, k: &Kit, app: u32, name: &str, layer: &mut Vec<El>) -> El {
-    let set = s.cfg.game(app);
-    let size = |weight: f32| TextStyle::new(19.0, weight).lh(30.0);
-    let mut line = row().w_full().flex_wrap().gap(5.0).items_start();
-    // Each word by itself, so the line breaks between any two.
-    let plain = |mut line: El, words: &str, weight: f32| {
-        for w in words.split_whitespace() {
-            line = line.child(text(w.to_string()).font(size(weight)).color(*INK));
+/// A translated sentence being laid out word by word, so a line can break between any two.
+#[derive(Default)]
+struct Flow {
+    /// What stays together, and whether a space follows it.
+    groups: Vec<(Vec<El>, bool)>,
+    space: bool,
+    /// The last piece was Chinese or Japanese, after which a line may break without a space.
+    open: bool,
+}
+
+impl Flow {
+    fn push(&mut self, e: El, cjk: bool, closing: bool) {
+        if self.space
+            && let Some(last) = self.groups.last_mut()
+        {
+            last.1 = true;
+        }
+        if self.groups.is_empty() || self.space || ((cjk || self.open) && !closing) {
+            self.groups.push((Vec::new(), false));
+        }
+        if let Some(last) = self.groups.last_mut() {
+            last.0.push(e);
+        }
+        (self.space, self.open) = (false, cjk);
+    }
+
+    fn word(&mut self, w: &str, weight: f32, cjk: bool) {
+        if !w.is_empty() {
+            let closing = w.starts_with(['.', ',', ';', ':', '!', '?', ')', '\u{3001}', '\u{3002}', '\u{ff0c}', '\u{ff0e}', '\u{ff01}', '\u{ff1f}', '\u{ff1a}', '\u{ff1b}', '\u{ff09}', '\u{300d}']);
+            self.push(text(w.to_string()).font(TextStyle::new(19.0, weight).lh(30.0)).color(*INK), cjk, closing);
+        }
+    }
+
+    fn words(&mut self, words: &str, weight: f32) {
+        let mut w = String::new();
+        for c in words.chars() {
+            let cjk = matches!(c, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
+            if !c.is_whitespace() && !cjk {
+                w.push(c);
+                continue;
+            }
+            self.word(&w, weight, false);
+            w.clear();
+            if cjk {
+                self.word(c.encode_utf8(&mut [0; 4]), weight, true);
+            } else {
+                self.space = true;
+            }
+        }
+        self.word(&w, weight, false);
+    }
+
+    /// A whole sentence, with what `slot` puts in place of each `{name}` in it.
+    fn say(&mut self, mut sentence: &str, mut slot: impl FnMut(&mut Self, &str)) {
+        while let Some((before, rest)) = sentence.split_once('{') {
+            self.words(before, 400.0);
+            let Some((name, after)) = rest.split_once('}') else { break };
+            slot(self, name);
+            sentence = after;
+        }
+        self.words(sentence, 400.0);
+    }
+
+    fn build(self) -> El {
+        // Chinese and Japanese have no spaces between their characters.
+        let tight = matches!(i18n::code(), "ja" | "zh-CN");
+        let mut line = row().w_full().flex_wrap().gap(if tight { 0.0 } else { 5.0 }).items_start();
+        for (mut group, space) in self.groups {
+            let e = if group.len() == 1 { group.remove(0) } else { group.into_iter().fold(row().items_start(), |r, e| r.child(e)) };
+            line = line.child(if tight && space { e.pr(5.0) } else { e });
         }
         line
-    };
-    line = plain(line, "When", 400.0);
-    line = plain(line, name, 600.0);
-    line = plain(line, "opens, the picture is", 400.0);
-    line = line.child(picture_word(s, k, app, set, layer));
-    if s.snap.tv_hdr || set.is_some_and(|g| g.hdr.is_some()) {
-        line = plain(line, "with", 400.0).child(hdr_word(s, k, app, set, layer));
     }
+}
+
+fn sentence(s: &App, k: &Kit, app: u32, name: &str, layer: &mut Vec<El>) -> El {
+    let set = s.cfg.game(app);
+    let mut picture = Some(picture_word(s, k, app, set, layer));
+    let mut hdr = (s.snap.tv_hdr || set.is_some_and(|g| g.hdr.is_some())).then(|| hdr_word(s, k, app, set, layer));
     let leave = set.is_none_or(|g| g.sound == Sound::Leave);
-    line = plain(line, if leave { "and the sound" } else { "and the sound goes to" }, 400.0);
-    let stop = |word: El| row().items_start().child(word).child(text(".").font(size(400.0)).color(*INK));
-    line = line.child(stop(sound_word(s, k, app, set, layer)));
-    line = plain(line, "With it,", 400.0).child(stop(also_word(s, k, app, set, layer)));
+    let whole = match (hdr.is_some(), leave) {
+        (false, true) => t("When {game} opens, the picture is {picture} and the sound {sound}."),
+        (false, false) => t("When {game} opens, the picture is {picture} and the sound goes to {sound}."),
+        (true, true) => t("When {game} opens, the picture is {picture} with {hdr} and the sound {sound}."),
+        (true, false) => t("When {game} opens, the picture is {picture} with {hdr} and the sound goes to {sound}."),
+    };
+    let mut sound = Some(sound_word(s, k, app, set, layer));
+    let mut also = Some(also_word(s, k, app, set, layer));
+    let mut line = Flow::default();
+    for (i, sentence) in [whole, t("With it, {also}.")].into_iter().enumerate() {
+        if i > 0 && !matches!(i18n::code(), "ja" | "zh-CN") {
+            line.space = true;
+        }
+        line.say(sentence, |line, slot| {
+            let word = match slot {
+                "game" => return line.words(name, 600.0),
+                "picture" => picture.take(),
+                "hdr" => hdr.take(),
+                "sound" => sound.take(),
+                "also" => also.take(),
+                _ => None,
+            };
+            if let Some(word) = word {
+                line.push(word, false, false);
+            }
+        });
+    }
+    let line = line.build();
     let bring = set.map_or(s.cfg.sofa.bring_games, |g| g.bring);
     let bring = setting(
-        "Bring it to the TV",
-        "If it opens on another screen, or behind Big Picture.",
-        toggle(bring, "Bring it to the TV", move |a| {
+        t("Bring it to the TV"),
+        t("If it opens on another screen, or behind Big Picture."),
+        toggle(bring, t("Bring it to the TV"), move |a| {
             let now = a.cfg.game(app).map_or(a.cfg.sofa.bring_games, |g| g.bring);
             change(a, app, |g| g.bring = !now);
         }),
     );
     let mut foot = row().w_full().min_h(48.0).gap(20.0).center_y().child(
-        text(if s.cfg.watch { "Works while Big Picture is on the TV. When the game closes, the picture and the sound go back." } else { "Works after you move Big Picture to the TV. When the game closes, the picture and the sound go back." })
+        text(if s.cfg.watch { t("Works while Big Picture is on the TV. When the game closes, the picture and the sound go back.") } else { t("Works after you move Big Picture to the TV. When the game closes, the picture and the sound go back.") })
             .w(0.0)
             .grow(1.0)
             .wrap()
@@ -222,7 +308,7 @@ fn sentence(s: &App, k: &Kit, app: u32, name: &str, layer: &mut Vec<El>) -> El {
     );
     if set.is_some() {
         foot = foot.child(
-            Button::new("Open as usual")
+            Button::new(t("Open as usual"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Large)
                 .on_press(move |a: &mut App| a.change(|c| c.games.retain(|g| g.app != app)))
@@ -239,9 +325,9 @@ fn sentence(s: &App, k: &Kit, app: u32, name: &str, layer: &mut Vec<El>) -> El {
 
 fn picture_word(s: &App, k: &Kit, app: u32, set: Option<&GameSetup>, layer: &mut Vec<El>) -> El {
     let now = set.and_then(|g| g.picture);
-    let value = now.map_or("as usual".to_string(), |m| m.to_string());
-    let mut m = word(s, *INK, Underline::Large, "game-picture", "Picture", &value, *PICTURE)
-        .item(item("As usual", now.is_none(), move |a| change(a, app, |g| g.picture = None)));
+    let value = now.map_or(t("as usual").to_string(), |m| m.to_string());
+    let mut m = word(s, *INK, Underline::Large, "game-picture", t("Picture"), &value, *PICTURE)
+        .item(item(t("As usual"), now.is_none(), move |a| change(a, app, |g| g.picture = None)));
     let mut modes = s.snap.tv_modes.clone();
     // Chosen on another TV, or while this one is off.
     if let Some(n) = now
@@ -253,7 +339,7 @@ fn picture_word(s: &App, k: &Kit, app: u32, set: Option<&GameSetup>, layer: &mut
         m = m.item(item(&mode.to_string(), now == Some(mode), move |a| set_picture(a, app, mode)));
     }
     if s.snap.tv_modes.is_empty() {
-        m = m.group_label("Turn on the TV to see what it can show");
+        m = m.group_label(t("Turn on the TV to see what it can show"));
     }
     m.build(k, layer)
 }
@@ -264,7 +350,7 @@ fn set_picture(a: &mut App, app: u32, mode: Mode) {
 
 fn hdr_word(s: &App, k: &Kit, app: u32, set: Option<&GameSetup>, layer: &mut Vec<El>) -> El {
     let now = set.and_then(|g| g.hdr);
-    let all = [("HDR as usual", None), ("HDR on", Some(true)), ("HDR off", Some(false))];
+    let all = [(t("HDR as usual"), None), (t("HDR on"), Some(true)), (t("HDR off"), Some(false))];
     let value = all.iter().find(|a| a.1 == now).map_or("", |a| a.0);
     let mut m = word(s, *INK, Underline::Large, "game-hdr", "HDR", value, *PICTURE);
     for (name, to) in all {
@@ -277,14 +363,14 @@ fn sound_word(s: &App, k: &Kit, app: u32, set: Option<&GameSetup>, layer: &mut V
     let now = set.map_or(Sound::Leave, |g| g.sound);
     let name = |o: &str, other: &str| if o.is_empty() { other.to_string() } else { short(o).to_string() };
     let all = [
-        (Sound::Leave, "stays where it is".to_string()),
-        (Sound::Tv, name(&s.cfg.tv_audio, "the TV")),
-        (Sound::Headset, name(&s.cfg.headset_audio, "the headset")),
+        (Sound::Leave, t("stays where it is").to_string()),
+        (Sound::Tv, name(&s.cfg.tv_audio, t("the TV"))),
+        (Sound::Headset, name(&s.cfg.headset_audio, t("the headset"))),
     ];
     let value = all.iter().find(|a| a.0 == now).map_or(String::new(), |a| a.1.clone());
-    let mut m = word(s, *INK, Underline::Large, "game-sound", "Sound", &value, *SOUND);
+    let mut m = word(s, *INK, Underline::Large, "game-sound", t("Sound"), &value, *SOUND);
     for (to, name) in all {
-        let name = if to == Sound::Leave { "Stays where it is".to_string() } else { name };
+        let name = if to == Sound::Leave { t("Stays where it is").to_string() } else { name };
         m = m.item(item(&name, now == to, move |a| change(a, app, |g| g.sound = to)));
     }
     m.build(k, layer)
@@ -292,10 +378,10 @@ fn sound_word(s: &App, k: &Kit, app: u32, set: Option<&GameSetup>, layer: &mut V
 
 fn also_word(s: &App, k: &Kit, app: u32, set: Option<&GameSetup>, layer: &mut Vec<El>) -> El {
     let now = set.and_then(|g| g.also.as_ref());
-    let value = now.map_or("nothing else opens".to_string(), |(name, _)| format!("{name} opens"));
-    word(s, *INK, Underline::Large, "game-also", "What opens with it", &value, *INK)
-        .item(item("Nothing else opens", now.is_none(), move |a| change(a, app, |g| g.also = None)))
-        .item(item("Choose a program", false, pick))
+    let value = now.map_or(t("nothing else opens").to_string(), |(name, _)| tf("{name} opens", &[("name", name)]));
+    word(s, *INK, Underline::Large, "game-also", t("What opens with it"), &value, *INK)
+        .item(item(t("Nothing else opens"), now.is_none(), move |a| change(a, app, |g| g.also = None)))
+        .item(item(t("Choose a program"), false, pick))
         .build(k, layer)
 }
 
@@ -320,8 +406,8 @@ fn pick(a: &mut App) {
 /// The programs in the Start menu, to choose the one that opens with the game.
 fn picker(s: &App, k: &Kit, app: u32, name: &str) -> El {
     let search = TextInput::new(&s.games.search)
-        .placeholder("Search your programs")
-        .label("Search your programs")
+        .placeholder(t("Search your programs"))
+        .label(t("Search your programs"))
         .large()
         .height(40.0)
         .text_style(body())
@@ -332,11 +418,11 @@ fn picker(s: &App, k: &Kit, app: u32, name: &str) -> El {
     let find = s.games.search.text.trim().to_lowercase();
     let mut rows = col().w_full();
     match &s.games.programs {
-        None => rows = rows.child(text("Reading your programs").font(body()).color(*INK_3)),
+        None => rows = rows.child(text(t("Reading your programs")).font(body()).color(*INK_3)),
         Some(all) => {
             let found: Vec<_> = all.iter().filter(|(n, _)| n.to_lowercase().contains(&find)).collect();
             if found.is_empty() {
-                rows = rows.child(text("No program has that name.").font(body()).color(*INK_2));
+                rows = rows.child(text(t("No program has that name.")).w_full().wrap().font(body()).color(*INK_2));
             }
             let more = found.len().saturating_sub(SHOWN);
             for (i, (program, open)) in found.into_iter().take(SHOWN).cloned().enumerate() {
@@ -362,15 +448,15 @@ fn picker(s: &App, k: &Kit, app: u32, name: &str) -> El {
                 );
             }
             if more > 0 {
-                rows = rows.child(text(format!("{more} more. Type part of the name to find them.")).font(small()).color(*INK_3));
+                rows = rows.child(text(tf("{count} more. Type part of the name to find them.", &[("count", &more.to_string())])).font(small()).color(*INK_3));
             }
         }
     }
-    let cancel = Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(|a: &mut App| a.games.picking = false).build(k).key("companion-cancel");
+    let cancel = Button::new(t("Cancel")).variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(|a: &mut App| a.games.picking = false).build(k).key("companion-cancel");
     panel()
         .key("companion")
         .gap(14.0)
-        .child(row().w_full().gap(16.0).center_y().child(text(format!("What opens with {name}?")).w(0.0).grow(1.0).font(group_name()).color(*INK).max_lines(1)).child(cancel))
+        .child(row().w_full().gap(16.0).center_y().child(text(tf("What opens with {name}?", &[("name", name)])).w(0.0).grow(1.0).font(group_name()).color(*INK).max_lines(1)).child(cancel))
         .child(search)
         .child(col().key("companion-list").w_full().h(0.0).grow(1.0).scroll(ScrollSpec::default()).child(rows))
 }

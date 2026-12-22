@@ -1,4 +1,5 @@
 //! Finds a newer release on GitHub and installs it with that release's own `Install.ps1`.
+use crate::i18n::{t, tf};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Networking::WinHttp::*;
@@ -50,8 +51,8 @@ pub fn installable() -> bool {
 pub fn check() -> Result<Option<Release>, String> {
     // A local stand-in for GitHub, for trying this out.
     let url = std::env::var("TV_MODE_UPDATE_URL").unwrap_or_else(|_| LATEST.into());
-    let body = get(&url).map_err(|e| format!("Could not reach GitHub: {e}"))?;
-    let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| "GitHub sent something unreadable.".to_string())?;
+    let body = get(&url).map_err(|e| tf("Could not reach GitHub: {error}", &[("error", &e)]))?;
+    let json: serde_json::Value = serde_json::from_slice(&body).map_err(|_| t("GitHub sent something unreadable.").to_string())?;
     let tag = json["tag_name"].as_str().unwrap_or_default();
     let asset = |name: &str| {
         json["assets"].as_array()?.iter().find(|a| a["name"] == name)?["browser_download_url"].as_str().map(String::from)
@@ -77,17 +78,17 @@ fn folder() -> PathBuf {
 /// Downloads the release, checks it against its published SHA-256 and unpacks it.
 /// Returns the unpacked folder, which holds `Install.ps1`.
 pub fn fetch(r: &Release) -> Result<PathBuf, String> {
-    let zip = get(&r.zip).map_err(|e| format!("The download failed: {e}"))?;
-    let sum = get(&r.sum).map_err(|e| format!("The download failed: {e}"))?;
+    let zip = get(&r.zip).map_err(|e| tf("The download failed: {error}", &[("error", &e)]))?;
+    let sum = get(&r.sum).map_err(|e| tf("The download failed: {error}", &[("error", &e)]))?;
     let want = String::from_utf8_lossy(&sum).split_whitespace().next().unwrap_or_default().to_lowercase();
     if want.len() != 64 || sha256(&zip)? != want {
-        return Err("The download does not match its checksum, so it was not installed.".into());
+        return Err(t("The download does not match its checksum, so it was not installed.").into());
     }
     let dir = folder();
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| tf("Could not make {folder}: {error}", &[("folder", &dir.display().to_string()), ("error", &e.to_string())]))?;
     let file = dir.join(ZIP);
-    std::fs::write(&file, &zip).map_err(|e| format!("Could not save the download: {e}"))?;
+    std::fs::write(&file, &zip).map_err(|e| tf("Could not save the download: {error}", &[("error", &e.to_string())]))?;
     let command = format!(
         "try {{ Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory('{}', '{}') }} catch {{ [Console]::Out.Write($_.Exception.Message); exit 1 }}",
         quote(&file),
@@ -99,13 +100,13 @@ pub fn fetch(r: &Release) -> Result<PathBuf, String> {
         .env_remove("PSModulePath")
         .creation_flags(NO_WINDOW)
         .output()
-        .map_err(|e| format!("Could not unpack the download: {e}"))?;
+        .map_err(|e| tf("Could not unpack the download: {error}", &[("error", &e.to_string())]))?;
     if !out.status.success() {
-        return Err(format!("Could not unpack the download: {}", String::from_utf8_lossy(&out.stdout).trim()));
+        return Err(tf("Could not unpack the download: {error}", &[("error", String::from_utf8_lossy(&out.stdout).trim())]));
     }
     let pkg = dir.join(ZIP.trim_end_matches(".zip"));
     if !pkg.join("Install.ps1").exists() || !pkg.join("TV Mode.exe").exists() {
-        return Err("The download is not a TV Mode package.".into());
+        return Err(t("The download is not a TV Mode package.").into());
     }
     Ok(pkg)
 }
@@ -114,7 +115,7 @@ pub fn fetch(r: &Release) -> Result<PathBuf, String> {
 /// `hidden` opens it in the notification area only. If the install fails, this copy opens again.
 pub fn install(pkg: &Path, hidden: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let here = exe.parent().ok_or("TV Mode's folder was not found.")?;
+    let here = exe.parent().ok_or(t("TV Mode's folder was not found."))?;
     let log = folder().join("install.log");
     let args = if hidden { " -ArgumentList '--background'" } else { "" };
     let command = format!(
@@ -138,7 +139,7 @@ pub fn install(pkg: &Path, hidden: bool) -> Result<(), String> {
     };
     // Out of any job TV Mode was started in, which could end the installer together with TV Mode.
     let started = start(NO_WINDOW | BREAKAWAY).or_else(|_| start(NO_WINDOW));
-    started.map(|_| ()).map_err(|e| format!("Could not start the installer: {e}"))
+    started.map(|_| ()).map_err(|e| tf("Could not start the installer: {error}", &[("error", &e.to_string())]))
 }
 
 fn quote(p: &Path) -> String {
@@ -149,7 +150,7 @@ fn sha256(data: &[u8]) -> Result<String, String> {
     let mut out = [0u8; 32];
     let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) };
     if st.is_err() {
-        return Err("Could not check the download.".into());
+        return Err(t("Could not check the download.").into());
     }
     Ok(out.iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -181,7 +182,7 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
         dwExtraInfoLength: u32::MAX,
         ..Default::default()
     };
-    unsafe { WinHttpCrackUrl(&wide, 0, &mut c) }.map_err(|_| format!("Not a web address: {url}"))?;
+    unsafe { WinHttpCrackUrl(&wide, 0, &mut c) }.map_err(|_| tf("Not a web address: {url}", &[("url", url)]))?;
     let piece = |p: windows::core::PWSTR, n: u32| -> Vec<u16> {
         if p.is_null() { Vec::new() } else { unsafe { std::slice::from_raw_parts(p.0, n as usize) }.to_vec() }
     };
@@ -211,7 +212,7 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
         )
         .map_err(|e| e.message())?;
         if status != 200 {
-            return Err(format!("the server answered {status}"));
+            return Err(tf("the server answered {status}", &[("status", &status.to_string())]));
         }
         let mut body = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];

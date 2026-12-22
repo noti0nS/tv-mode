@@ -1,6 +1,7 @@
 //! The background half: one thread that watches for Big Picture and does the switching.
 use crate::config::{self, BEFORE, Before, BeforeGame, Config, Ending, GameSetup, KeyboardLook, LATER, Mode, SETTINGS, Sound};
 use crate::games::{self, Game};
+use crate::i18n::{t, tf};
 use crate::note::{Icon, Note};
 use crate::shortcuts::{self, Action, Button, Task};
 use crate::steam;
@@ -114,7 +115,7 @@ const WAITING: Duration = Duration::from_secs(120);
 /// How long Steam gets to close Big Picture at the end.
 const CLOSING: Duration = Duration::from_secs(12);
 const BATTERY_EVERY: Duration = Duration::from_secs(60);
-pub const TV_MISSING: &str = "The TV was not found. Switch it on and check the HDMI cable.";
+pub const TV_MISSING: &str = crate::tn!("The TV was not found. Switch it on and check the HDMI cable.");
 const KEY_START: i32 = 1;
 const KEY_SOUND: i32 = 2;
 const KEY_DESKTOP: i32 = 3;
@@ -313,7 +314,7 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
     (e.out)(Out::Config(e.cfg.clone()));
     e.apply_config();
     if config::UNREADABLE.load(SeqCst) {
-        e.snap.problem = Some("Your settings could not be read, so TV Mode started with new ones. The old file is kept beside it as settings.unreadable.json.".into());
+        e.snap.problem = Some(t("Your settings could not be read, so TV Mode started with new ones. The old file is kept beside it as settings.unreadable.json.").into());
     }
 
     let mut free = claim_keys([false; 4]);
@@ -440,8 +441,10 @@ impl<F: Fn(Out)> Engine<F> {
         if let Err(e) = &r
             && self.cfg.sofa.say_problems
         {
-            let (title, more) = e.split_once(". ").unwrap_or((e, ""));
-            self.say(icon, title.trim_end_matches('.'), more.trim_end_matches('.'));
+            // Japanese and Chinese end a sentence with their own stop, and no space after it.
+            let stops = [e.find(". ").map(|at| (at, 2)), e.find('。').map(|at| (at, '。'.len_utf8()))];
+            let (title, more) = stops.into_iter().flatten().min().map_or((e.as_str(), ""), |(at, long)| (&e[..at], &e[at + long..]));
+            self.say(icon, title.trim_end_matches(['.', '。']), more.trim_end_matches(['.', '。']));
         }
         self.keep(r);
     }
@@ -452,6 +455,7 @@ impl<F: Fn(Out)> Engine<F> {
 
     fn apply_config(&self) {
         let c = &self.cfg;
+        crate::i18n::choose(&c.language);
         let wanted = !c.shortcuts.is_empty() || c.sofa.panel || c.sofa.hold_start || c.sofa.ending != Ending::Off;
         shortcuts::WANTED.store(wanted, SeqCst);
         keyboard::set_look(c.keyboard);
@@ -501,7 +505,7 @@ impl<F: Fn(Out)> Engine<F> {
             Cmd::SwitchDesktop => {
                 let (at, game) = (self.place(), self.game_window().is_some());
                 if at == Place::Desktop && !game && sys::big_picture().is_none() {
-                    return self.say(Icon::None, "Big Picture is not open", "");
+                    return self.say(Icon::None, t("Big Picture is not open"), "");
                 }
                 self.go(at.other(self.last_place, game));
             }
@@ -513,7 +517,7 @@ impl<F: Fn(Out)> Engine<F> {
                     }
                 } else if self.cfg.sofa.hold_start && !self.cfg.tv.is_empty() && self.asked.is_none() {
                     self.starting = true;
-                    self.say(Icon::Picture, "Keep holding to open Big Picture", "");
+                    self.say(Icon::Picture, t("Keep holding to open Big Picture"), "");
                 }
             }
             Cmd::HeldLong => {
@@ -613,8 +617,8 @@ impl<F: Fn(Out)> Engine<F> {
         let r = self.set_sound(to);
         if r.is_ok() {
             let (title, name) = match to {
-                Sound::Tv => ("Sound on the TV", &self.cfg.tv_audio),
-                _ => ("Sound on the headset", &self.cfg.headset_audio),
+                Sound::Tv => (t("Sound on the TV"), &self.cfg.tv_audio),
+                _ => (t("Sound on the headset"), &self.cfg.headset_audio),
             };
             self.say(Icon::Sound, title, short(name));
         }
@@ -681,23 +685,23 @@ impl<F: Fn(Out)> Engine<F> {
         let game = self.game_window().is_some();
         let all = Place::all(game);
         let sounds: Vec<_> = [&self.cfg.tv_audio, &self.cfg.headset_audio].into_iter().filter(|n| !n.is_empty()).collect();
-        let mut keys: Vec<_> = self.cfg.shortcuts.iter().map(|s| (s.button, s.name.clone())).collect();
+        let mut keys: Vec<_> = self.cfg.shortcuts.iter().map(|s| (s.button, s.shown().to_string())).collect();
         if self.cfg.sofa.ending != Ending::Off && !keys.iter().any(|k| k.0 == Button::B) {
-            keys.push((Button::B, "End the session".into()));
+            keys.push((Button::B, t("End the session").into()));
         }
         let hint = match (to, to == from) {
-            (Place::Game, true) => "Let go of Xbox to keep playing.",
-            (Place::Game, false) => "Let go of Xbox to go to the game.",
-            (_, true) => "Let go of Xbox to close this.",
-            (Place::BigPicture, false) if game => "Let go of Xbox to go to Big Picture. The game stays open.",
-            (Place::BigPicture, false) => "Let go of Xbox to go to Big Picture.",
-            (Place::Desktop, false) if game => "Let go of Xbox to go to the desktop. The game stays open.",
-            (Place::Desktop, false) => "Let go of Xbox to go to the desktop.",
+            (Place::Game, true) => t("Let go of Xbox to keep playing."),
+            (Place::Game, false) => t("Let go of Xbox to go to the game."),
+            (_, true) => t("Let go of Xbox to close this."),
+            (Place::BigPicture, false) if game => t("Let go of Xbox to go to Big Picture. The game stays open."),
+            (Place::BigPicture, false) => t("Let go of Xbox to go to Big Picture."),
+            (Place::Desktop, false) if game => t("Let go of Xbox to go to the desktop. The game stays open."),
+            (Place::Desktop, false) => t("Let go of Xbox to go to the desktop."),
         };
         let name = |p: &Place| match p {
-            Place::Game => "Game".to_string(),
+            Place::Game => t("Game").to_string(),
             Place::BigPicture => "Big Picture".to_string(),
-            Place::Desktop => "Desktop".to_string(),
+            Place::Desktop => t("Desktop").to_string(),
         };
         panel::Content {
             title: self.snap.game.clone().unwrap_or_else(|| "Big Picture".into()),
@@ -719,9 +723,9 @@ impl<F: Fn(Out)> Engine<F> {
         let Some(tv) = self.tv().filter(|_| self.cfg.sofa.cover) else { return };
         let mode = sys::mode(&tv.id).map(|m| m.to_string()).unwrap_or_default();
         let (name, more) = match self.cfg.sound {
-            Sound::Tv => (self.cfg.tv_audio.as_str(), "Sound on the TV"),
-            Sound::Headset => (self.cfg.headset_audio.as_str(), "Sound on the headset"),
-            Sound::Leave => (self.snap.output.as_deref().unwrap_or_default(), "Sound stays here"),
+            Sound::Tv => (self.cfg.tv_audio.as_str(), t("Sound on the TV")),
+            Sound::Headset => (self.cfg.headset_audio.as_str(), t("Sound on the headset")),
+            Sound::Leave => (self.snap.output.as_deref().unwrap_or_default(), t("Sound stays here")),
         };
         let what = cover::Content { tv: tv.id.clone(), picture: (tv.name.clone(), mode), sound: (short(name).into(), more.into()) };
         cover::show(what, Some(self.tx.clone()));
@@ -783,7 +787,7 @@ impl<F: Fn(Out)> Engine<F> {
             r => {
                 let why = match r {
                     Ok(Err(e)) => e,
-                    _ => "The download stopped.".into(),
+                    _ => t("The download stopped.").into(),
                 };
                 // Can be tried again by hand; by itself, it waits for the next check.
                 self.snap.update = Update::Failed(why, Some(g.release.clone()));
@@ -800,7 +804,7 @@ impl<F: Fn(Out)> Engine<F> {
         // The new copy opens the way this one is: with its window, or only beside the clock.
         match update::install(g.ready.as_deref().unwrap(), quiet && !(self.shown)()) {
             Ok(()) => {
-                self.say(Icon::None, format!("Updating TV Mode to {}", g.release.version), "");
+                self.say(Icon::None, tf("Updating TV Mode to {version}", &[("version", &g.release.version)]), "");
                 self.quit = true;
             }
             Err(e) => self.snap.update = Update::Failed(e, Some(g.release)),
@@ -824,7 +828,7 @@ impl<F: Fn(Out)> Engine<F> {
         self.watch_battery();
         self.finish();
         self.snap.waiting = self.waiting.is_some();
-        self.snap.game = self.playing.as_ref().map(|p| p.game.as_ref().map_or("Your game".into(), |g| g.name.clone()));
+        self.snap.game = self.playing.as_ref().map(|p| p.game.as_ref().map_or(t("Your game").into(), |g| g.name.clone()));
     }
 
     /// Where to show things, and what the TV can do.
@@ -873,7 +877,7 @@ impl<F: Fn(Out)> Engine<F> {
                 self.keep_and_say(r, Icon::NoPicture);
             } else if since.elapsed() > WAITING {
                 self.waiting = None;
-                self.keep_and_say(Err(TV_MISSING.into()), Icon::NoPicture);
+                self.keep_and_say(Err(t(TV_MISSING).into()), Icon::NoPicture);
             }
         }
     }
@@ -883,7 +887,7 @@ impl<F: Fn(Out)> Engine<F> {
         if self.asked.is_some_and(|t| t.elapsed() > OPENING) {
             self.asked = None;
             cover::close();
-            let why = "Steam did not open Big Picture. Check that Steam is running and signed in.";
+            let why = t("Steam did not open Big Picture. Check that Steam is running and signed in.");
             self.keep_and_say(Err(why.into()), Icon::NoPicture);
         }
         // Big Picture may close and leave the game on: the TV is still in use.
@@ -927,7 +931,7 @@ impl<F: Fn(Out)> Engine<F> {
         }
         let r = self.back_to_tv();
         if r == Ok(true) {
-            self.say(Icon::Picture, "The TV is back", "Everything is on it again");
+            self.say(Icon::Picture, t("The TV is back"), t("Everything is on it again"));
         }
         self.keep_and_say(r.map(|_| ()), Icon::NoPicture);
         if self.tv_had_sound {
@@ -940,7 +944,7 @@ impl<F: Fn(Out)> Engine<F> {
     /// Whether anything had to move.
     fn back_to_tv(&mut self) -> Result<bool, String> {
         let mut moved = false;
-        let to = sys::with_main(&self.snap.screens, &self.cfg.tv).ok_or(TV_MISSING)?;
+        let to = sys::with_main(&self.snap.screens, &self.cfg.tv).ok_or(t(TV_MISSING))?;
         if self.cfg.make_main && self.tv().is_some_and(|t| !t.main()) {
             sys::arrange(&to)?;
             std::thread::sleep(Duration::from_millis(1200));
@@ -975,12 +979,12 @@ impl<F: Fn(Out)> Engine<F> {
         match (was, here) {
             (Some(false), true) => {
                 if self.set_sound(Sound::Headset).is_ok() {
-                    self.say(Icon::Sound, "Sound is on the headset", format!("{} was turned on", short(&name)));
+                    self.say(Icon::Sound, t("Sound is on the headset"), tf("{name} was turned on", &[("name", short(&name))]));
                 }
             }
             (Some(true), false) if had == Some(&name) => {
                 if self.set_sound(Sound::Tv).is_ok() {
-                    self.say(Icon::NoSound, "The headset is turned off", "The sound is on the TV");
+                    self.say(Icon::NoSound, t("The headset is turned off"), t("The sound is on the TV"));
                 }
             }
             _ => return,
@@ -995,7 +999,7 @@ impl<F: Fn(Out)> Engine<F> {
         self.battery_seen = Some(Instant::now());
         let low = keyboard::battery().is_some_and(|b| b <= 1);
         if low && !self.battery_told {
-            self.say(Icon::Battery, "Controller battery is low", "Charge it, or change the batteries");
+            self.say(Icon::Battery, t("Controller battery is low"), t("Charge it, or change the batteries"));
         }
         self.battery_told = low;
     }
@@ -1065,7 +1069,7 @@ impl<F: Fn(Out)> Engine<F> {
     /// Moves the game's window to the TV when it opened elsewhere, and in front of Big Picture once.
     fn bring_game(&mut self) {
         let (Some(h), Some(tv)) = (self.game_window(), self.tv().cloned()) else { return };
-        let from = sys::screen_of(h, &self.snap.screens).map_or("another screen".into(), |s| s.name.clone());
+        let from = sys::screen_of(h, &self.snap.screens).map_or(t("another screen").into(), |s| s.name.clone());
         let on_tv = sys::screen_of(h, &self.snap.screens).is_some_and(|s| s.id == tv.id);
         let big_in_front = sys::big_picture().is_some_and(sys::in_front);
         let Some(p) = &mut self.playing else { return };
@@ -1081,8 +1085,8 @@ impl<F: Fn(Out)> Engine<F> {
             let brought = p.moves > 0 && !p.settled;
             p.settled = true;
             if brought {
-                let said = format!("It had opened on {}", p.opened_on);
-                self.say(Icon::Picture, "The game is on the TV now", said);
+                let said = tf("It had opened on {screen}", &[("screen", &p.opened_on)]);
+                self.say(Icon::Picture, t("The game is on the TV now"), said);
             }
         } else if !p.settled && p.moved.is_none_or(|t| t.elapsed() > Duration::from_millis(1400)) {
             p.moved = Some(Instant::now());
@@ -1093,7 +1097,7 @@ impl<F: Fn(Out)> Engine<F> {
             } else {
                 p.settled = true;
                 if self.cfg.sofa.say_problems {
-                    self.say(Icon::NoPicture, format!("The game stayed on {from}"), "Choose the TV in the game's own picture settings");
+                    self.say(Icon::NoPicture, tf("The game stayed on {screen}", &[("screen", &from)]), t("Choose the TV in the game's own picture settings"));
                 }
             }
             return;
@@ -1192,11 +1196,11 @@ impl<F: Fn(Out)> Engine<F> {
             Sound::Leave => return Ok(()),
         };
         if name.is_empty() {
-            return Err("Choose the TV and headset sound in Settings first.".into());
+            return Err(t("Choose the TV and headset sound in Settings first.").into());
         }
         let outputs = sys::outputs()?;
         let id = sys::output_id(&outputs, name)
-            .ok_or_else(|| format!("{} is not connected. Switch it on and try again.", short(name)))?;
+            .ok_or_else(|| tf("{name} is not connected. Switch it on and try again.", &[("name", short(name))]))?;
         sys::set_default_output(id)
     }
 
@@ -1208,7 +1212,7 @@ impl<F: Fn(Out)> Engine<F> {
 
     fn move_to_tv(&mut self, h: HWND) -> Result<(), String> {
         if self.cfg.tv.is_empty() {
-            return Err("Choose which screen is your TV first.".into());
+            return Err(t("Choose which screen is your TV first.").into());
         }
         let tv = self.cfg.tv.clone();
         let has_tv = |s: &[Screen]| s.iter().any(|s| s.id == tv);
@@ -1218,10 +1222,10 @@ impl<F: Fn(Out)> Engine<F> {
         if extended {
             if !sys::connected(&tv) {
                 if !self.cfg.sofa.wait_tv {
-                    return Err(TV_MISSING.into());
+                    return Err(t(TV_MISSING).into());
                 }
                 self.waiting = Some(Instant::now());
-                self.say(Icon::NoPicture, "The TV is not answering yet", "Big Picture moves there by itself when it does");
+                self.say(Icon::NoPicture, t("The TV is not answering yet"), t("Big Picture moves there by itself when it does"));
                 return Ok(());
             }
             sys::extend();
@@ -1232,7 +1236,7 @@ impl<F: Fn(Out)> Engine<F> {
             }
         }
         self.waiting = None;
-        let to = sys::with_main(&screens, &tv).ok_or(TV_MISSING)?;
+        let to = sys::with_main(&screens, &tv).ok_or(t(TV_MISSING))?;
         self.snap.screens = screens.clone();
         self.cover();
         if !self.snap.active {
@@ -1265,7 +1269,7 @@ impl<F: Fn(Out)> Engine<F> {
         // Last, so a headset that is off does not stop the picture from moving.
         let r = self.set_sound(self.cfg.sound);
         if r.is_err() && self.cfg.sound == Sound::Headset && self.cfg.sofa.follow_headset && self.set_sound(Sound::Tv).is_ok() {
-            self.say(Icon::NoSound, "The headset is turned off", "The sound is on the TV until you turn it on");
+            self.say(Icon::NoSound, t("The headset is turned off"), t("The sound is on the TV until you turn it on"));
         } else {
             r?;
         }
@@ -1304,9 +1308,9 @@ fn restore_screens(before: &Before) -> Result<(), String> {
 /// "1 h 12 min".
 fn for_how_long(d: Duration) -> String {
     match d.as_secs() / 60 {
-        0 => "Just started".into(),
-        m @ 1..60 => format!("{m} min"),
-        m => format!("{} h {} min", m / 60, m % 60),
+        0 => t("Just started").into(),
+        m @ 1..60 => tf("{m} min", &[("m", &m.to_string())]),
+        m => tf("{h} h {m} min", &[("h", &(m / 60).to_string()), ("m", &(m % 60).to_string())]),
     }
 }
 

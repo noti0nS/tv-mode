@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, Result, w};
+use windows::core::{HSTRING, Interface, Result, w};
 
 /// The room with the lights out, as in `room.rs`.
 pub const FLOOR: u32 = 0x0f1935;
@@ -253,7 +253,7 @@ impl Canvas {
     fn format(&self, size: f32, weight: i32, at: At, wrap: bool) -> Result<IDWriteTextFormat> {
         unsafe {
             let face = if self.face.is_some() { w!("Atkinson Hyperlegible Next") } else { w!("Segoe UI") };
-            let f = self.write.CreateTextFormat(face, self.face.as_ref(), DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+            let f = self.write.CreateTextFormat(face, self.face.as_ref(), DWRITE_FONT_WEIGHT(weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from(crate::i18n::code()))?;
             f.SetTextAlignment(match at {
                 At::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 At::Middle => DWRITE_TEXT_ALIGNMENT_CENTER,

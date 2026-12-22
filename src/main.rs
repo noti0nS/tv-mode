@@ -7,6 +7,7 @@ mod engine;
 mod games;
 mod games_page;
 mod help;
+mod i18n;
 mod keyboard;
 mod note;
 mod overlay;
@@ -30,7 +31,16 @@ const ID: &str = "io.tv-mode.app";
 const TRYING_ID: &str = "io.tv-mode.trying";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // `--lang pt-BR` shows everything in that language, for one run.
+    if let Some(i) = args.iter().position(|a| a == "--lang") {
+        let code = args.get(i + 1).cloned().unwrap_or_default();
+        if !i18n::force(&code) {
+            eprintln!("There is no language called {code:?}.");
+            std::process::exit(1);
+        }
+        args.drain(i..i + 2);
+    }
     if args.iter().any(|a| a == "--devices") {
         println!("{}", devices());
         return;
@@ -86,14 +96,16 @@ fn main() {
         app = app.windowless();
     }
 
+    let saved = config::settings().unwrap_or_default();
+    i18n::choose(&saved.language);
     let (tx, rx) = mpsc::channel::<Cmd>();
     let handle = app.handle();
     let for_ui = tx.clone();
     let later = handle.clone();
     // Read here as well as by the engine, so the window does not open in the wrong colours.
-    let theme = config::settings().unwrap_or_default().theme;
+    let (theme, language) = (saved.theme, saved.language);
     handle.update(move |a, _| {
-        a.cfg.theme = theme;
+        (a.cfg.theme, a.cfg.language) = (theme, language);
         a.send = Some(for_ui);
         a.later = Some(Arc::new(move |f: ui::Change| later.update(move |a, _| f(a))));
     });
@@ -101,16 +113,7 @@ fn main() {
 
     let tray: Arc<Mutex<Option<Tray>>> = Arc::default();
     let (tray_app, tray_tx) = (handle.clone(), tx.clone());
-    let spec = TraySpec::new(ID, "TV Mode", tray_icon(false)).tooltip("TV Mode").menu(vec![
-        TrayItem::action("open", "Open TV Mode"),
-        TrayItem::Separator,
-        TrayItem::action("start", "Big Picture on the TV"),
-        TrayItem::action("desktop", "Big Picture or desktop"),
-        TrayItem::action("sound", "Switch sound"),
-        TrayItem::action("keyboard", "Controller keyboard"),
-        TrayItem::Separator,
-        TrayItem::action("quit", "Quit"),
-    ]);
+    let spec = TraySpec::new(ID, "TV Mode", tray_icon(false)).tooltip("TV Mode").menu(tray_menu());
     let made = Tray::new(spec, move |e| match e {
         TrayEvent::Activate { .. } => tray_app.open(),
         TrayEvent::Menu(id) => {
@@ -134,12 +137,20 @@ fn main() {
     let window = handle.clone();
     let for_engine = tx.clone();
     let worker = std::thread::spawn(move || {
+        let spoken = std::cell::Cell::new(i18n::code());
         let out = move |out| match out {
-            Out::Config(c) => handle.update(move |a, _| a.cfg = c),
+            Out::Config(c) => {
+                if spoken.replace(i18n::code()) != i18n::code()
+                    && let Some(t) = tray_state.lock().unwrap().as_ref()
+                {
+                    t.set_menu(tray_menu());
+                }
+                handle.update(move |a, _| a.cfg = c)
+            }
             Out::Snapshot(s) => {
                 if let Some(t) = tray_state.lock().unwrap().as_ref() {
                     let _ = t.set_icon(tray_icon(s.active));
-                    t.set_tooltip(if s.active { "TV Mode: Big Picture is on the TV" } else { "TV Mode" });
+                    t.set_tooltip(if s.active { i18n::t("TV Mode: Big Picture is on the TV") } else { "TV Mode" });
                 }
                 handle.update(move |a, _| a.snap = s);
             }
@@ -153,6 +164,20 @@ fn main() {
     let _ = tx.send(Cmd::Quit);
     let _ = worker.join();
     tray.lock().unwrap().take();
+}
+
+fn tray_menu() -> Vec<TrayItem> {
+    use i18n::t;
+    vec![
+        TrayItem::action("open", t("Open TV Mode")),
+        TrayItem::Separator,
+        TrayItem::action("start", t("Big Picture on the TV")),
+        TrayItem::action("desktop", t("Big Picture or desktop")),
+        TrayItem::action("sound", t("Switch sound")),
+        TrayItem::action("keyboard", t("Controller keyboard")),
+        TrayItem::Separator,
+        TrayItem::action("quit", t("Quit")),
+    ]
 }
 
 /// What `settings.json` can name, as JSON, for setting up without the window.
@@ -190,6 +215,7 @@ fn layout() -> String {
 
 fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
     use note::{Icon, Note};
+    use i18n::{t, tf};
     use shortcuts::Button;
     let s = String::from;
     let panel = |place: usize, sound: usize, game: bool| panel::Content {
@@ -197,13 +223,13 @@ fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
         more: s(if game { "1 h 12 min" } else { "" }),
         battery: Some(2),
         clock: s("21:47"),
-        places: [&["Game"][..usize::from(game)], &["Big Picture", "Desktop"]].concat().into_iter().map(s).collect(),
+        places: [&[t("Game")][..usize::from(game)], &["Big Picture", t("Desktop")]].concat().into_iter().map(s).collect(),
         place,
         sounds: vec![s("Smart TV Pro"), s("JBL Quantum 360 Wireless Game")],
         sound: Some(sound),
         volume: Some(62),
-        keys: vec![(Button::Up, s("Snipping Tool")), (Button::B, s("End the session"))],
-        hint: s("Let go of Xbox to keep playing."),
+        keys: vec![(Button::Up, s("Snipping Tool")), (Button::B, s(t("End the session")))],
+        hint: s(t("Let go of Xbox to keep playing.")),
     };
     let tell = |icon, title: &str, more: &str| note::picture(&Note::new(icon, title, more), path);
     let made = match name {
@@ -220,19 +246,19 @@ fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
         "cover" => {
             let c = cover::Content {
                 tv: s(""),
-                picture: (s("Smart TV Pro"), s("2560 × 1440 at 120 Hz")),
-                sound: (s("JBL Quantum 360 Wireless Game"), s("Sound on the headset")),
+                picture: (s("Smart TV Pro"), config::Mode { w: 2560, h: 1440, hz: 120 }.to_string()),
+                sound: (s("JBL Quantum 360 Wireless Game"), s(t("Sound on the headset"))),
             };
             cover::picture(&c, path)
         }
         "ending" => ending::picture(Some("Hollow Knight: Silksong"), path),
         "ending-no-game" => ending::picture(None, path),
-        "note" => tell(Icon::None, "Big Picture is not open", ""),
-        "note-sound" => tell(Icon::Sound, "Sound is on the headset", "JBL Quantum 360 was turned on"),
-        "note-no-sound" => tell(Icon::NoSound, "The headset is turned off", "The sound is on the TV"),
-        "note-picture" => tell(Icon::Picture, "The game is on the TV now", "It had opened on VG259Q5A"),
-        "note-no-picture" => tell(Icon::NoPicture, "The TV is not answering yet", "Big Picture moves there by itself when it does"),
-        "note-battery" => tell(Icon::Battery, "Controller battery is low", "Charge it, or change the batteries"),
+        "note" => tell(Icon::None, t("Big Picture is not open"), ""),
+        "note-sound" => tell(Icon::Sound, t("Sound is on the headset"), &tf("{name} was turned on", &[("name", "JBL Quantum 360")])),
+        "note-no-sound" => tell(Icon::NoSound, t("The headset is turned off"), t("The sound is on the TV")),
+        "note-picture" => tell(Icon::Picture, t("The game is on the TV now"), &tf("It had opened on {screen}", &[("screen", "VG259Q5A")])),
+        "note-no-picture" => tell(Icon::NoPicture, t("The TV is not answering yet"), t("Big Picture moves there by itself when it does")),
+        "note-battery" => tell(Icon::Battery, t("Controller battery is low"), t("Charge it, or change the batteries")),
         _ => return Err(format!("There is no overlay called {name:?}.")),
     };
     made.map_err(|e| e.to_string())

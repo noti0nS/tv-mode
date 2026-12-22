@@ -126,9 +126,11 @@ function Get-Configset([string]$type) {
 
 # The combinations held with the Xbox button work everywhere, also inside Big Picture. This keeps
 # the ones already in use (or Steam's own, if none were chosen) and sets Xbox + A (Big Picture or
-# desktop) and Xbox + X (TV or headset sound). The buttons left for your own shortcuts send F24, a
-# key nothing uses: with no binding, Steam takes the combination for the Xbox button alone and
-# brings Big Picture to the front.
+# desktop) and Xbox + X (TV or headset sound). The buttons left for your own shortcuts, and Xbox + B,
+# get Steam's own "does nothing": with no binding, or one Steam refuses, it takes the combination
+# for the Xbox button alone and opens its menu. TV Mode used to send F24, which Steam refuses.
+# Steam's logs\controller.txt says "Failed to create digital binding" for those.
+$nothing = 'controller_action empty_binding, Your shortcut'
 function Get-ChordBase([string]$type) {
     $entry = [regex]::Match((Get-Configset $type), '"443510"\s*\{([^{}]*)\}').Groups[1].Value
     $own = if ($entry -match '"autosave"\s+"1"') { "$cfg\443510\$type.vdf" }
@@ -200,7 +202,7 @@ function Remove-Input([string]$text, [int]$start, [string]$name) {
     $text
 }
 function Get-Chords([string]$type) {
-    $text = Get-ChordBase $type
+    $text = (Get-ChordBase $type).Replace('key_press F24, Your shortcut', $nothing)
     $at = Get-FaceButtons $text
     $text = Remove-Input (Remove-Input $text $at 'button_a') $at 'button_x'
     $a = Get-Input 'button_a' 'key_press LEFT_CONTROL, Big Picture or desktop', 'key_press LEFT_ALT, Big Picture or desktop', 'key_press F6, Big Picture or desktop'
@@ -213,7 +215,7 @@ function Get-Chords([string]$type) {
         $at = Get-Inputs $text $free[0] $free[1]
         # A button that already does something keeps it.
         if ($at -and (Remove-Input $text $at $free[2]) -ceq $text) {
-            $text = $text.Insert($at, "`n$(Get-Input $free[2] 'key_press F24, Your shortcut')")
+            $text = $text.Insert($at, "`n$(Get-Input $free[2] $nothing)")
         }
     }
     $url = "autosave://$cfg\443510\$type.vdf".Replace('\', '\\')
