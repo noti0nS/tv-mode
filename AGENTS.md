@@ -82,6 +82,7 @@ Tell the person which screen looks like the TV and which outputs look like the T
 | `sound` | Sound when Big Picture opens: `Tv`, `Headset` or `Leave` |
 | `tv` | The `id` of a screen from `--devices`, copied exactly |
 | `tv_audio`, `headset_audio` | The `name` of an output from `--devices`, copied exactly |
+| `theme` | Colours of the window: `System` (as Windows is set, also when left out), `Light` or `Dark` |
 
 The person can also have their own controller shortcuts. Ask whether they want any, such as a program they open often. Add `shortcuts` to the same file:
 
@@ -158,7 +159,7 @@ It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mod
 ## Work on the code
 
 - Rust and [Rune](https://github.com/anomalyco/rune), Windows only. README.md, "Build" and "Code", has the commands and what each file does.
-- Run `cargo test` before finishing. Check the look with `--scene <name> --snap out.png`, which opens no window and does not disturb a running copy.
+- Run `cargo test` before finishing. Check the look in both themes with `--scene <name> --theme light --snap out.png` (and `--theme dark`), which opens no window and does not disturb a running copy.
 - Rune's revision is pinned, and its patches in `Cargo.toml` must use the same one.
 - Never end a running TV Mode that has a `before.json` beside it: Big Picture is on the TV and the screens have not been put back.
 - Try changes to `steam/Apply-SteamLayout.ps1` with `-OutDir`, or with `-SteamDir` pointing to a copy. Do not restart someone's Steam to test.

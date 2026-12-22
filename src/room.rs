@@ -1,6 +1,7 @@
 //! The first screen: your room. The screens and the headset are drawn where the picture and the
 //! sound go, joined to the PC by a yellow cable (picture) and a red one (sound), as on RCA plugs.
-//! The lights are on while you are at the desk and go out when Big Picture is on the TV.
+//! The lights are on while you are at the desk and go out when Big Picture is on the TV. By day or
+//! by night follows the theme.
 use crate::config::{Config, Sound};
 use crate::engine::{Cmd, Snapshot, TV_MISSING, short};
 use crate::steam::Layout;
@@ -54,6 +55,25 @@ pub fn light(s: &App) -> Light {
             tv_ink: rgb(0x241b02),
             button: rgb(0xffd34a),
             button_ink: rgb(0x241b02),
+        }
+    } else if night() {
+        // A lamp on: the wall is still seen, and what is off is darker than it.
+        Light {
+            wall: *WALL,
+            floor: *CANVAS,
+            skirting: rgb(0x31505f),
+            ink: *INK,
+            warn: *WARN,
+            wood: rgb(0x55788a),
+            metal: rgb(0x7c9aa9),
+            object: *INK,
+            casing: rgb(0x0a1419),
+            monitor: rgb(0x36525f),
+            monitor_ink: *INK,
+            tv: rgb(0x13222b),
+            tv_ink: *INK,
+            button: *INK,
+            button_ink: *CANVAS,
         }
     } else {
         Light {

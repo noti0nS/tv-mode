@@ -11,7 +11,7 @@ You need Windows 10 or 11 (64-bit), Steam, a TV connected as a screen, and an Xb
 3. Double-click **Install.cmd**. The program is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 4. It installs the controller buttons in Steam. If Steam is closed, this happens by itself. If it is open, it asks first: answer `y`, and Steam closes and reopens, so close any game first.
 5. TV Mode opens. Check the sentence under the drawing: press the underlined words to choose the TV (yellow, the picture) and where the sound goes (red). In **Settings**, check both outputs under **Sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
-6. In **Settings**, turn on **Start with Windows** if you want it always ready.
+6. In **Settings**, turn on **Start with Windows** if you want it always ready. **Theme** there is light or dark; it follows Windows until you choose one.
 
 It goes in the `TVMode` folder inside your user folder, with a shortcut on the desktop.
 
@@ -84,7 +84,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 
     cargo build --release
     cargo test
-    target/release/tv-mode.exe --scene help --snap out.png   # waiting, playing, tv-off, settings, help; all are in src/ui.rs
+    target/release/tv-mode.exe --scene help --theme light --snap out.png   # dark without --theme; waiting, playing, tv-off, settings, help; all are in src/ui.rs
     pwsh tools/Package.ps1                                   # the release zip, in target/package
 
 ## Code

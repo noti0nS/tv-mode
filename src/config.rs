@@ -10,6 +10,20 @@ pub enum Sound {
     Leave,
 }
 
+/// The colours of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    /// As Windows is set.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -28,6 +42,8 @@ pub struct Config {
     pub keyboard: KeyboardLook,
     /// Install a newer release by itself, while Big Picture is closed.
     pub auto_update: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub theme: Theme,
 }
 
 /// Where the controller keyboard sits, how big it is and how much shows through it.
@@ -67,6 +83,11 @@ fn readable<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Shortcut>, D::Error> 
     Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
+/// A value that cannot be read does not cost the other settings.
+fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -80,6 +101,7 @@ impl Default for Config {
             shortcuts: Vec::new(),
             keyboard: KeyboardLook::default(),
             auto_update: true,
+            theme: Theme::System,
         }
     }
 }
@@ -127,6 +149,14 @@ mod tests {
         let c: Config = serde_json::from_str(mixed).unwrap();
         assert_eq!(c.shortcuts, [Shortcut { button: Button::Up, name: "Lock".into(), action: Action::Do(Task::Lock) }]);
         assert_eq!(serde_json::from_str::<Config>(&serde_json::to_string(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn the_theme_follows_windows_unless_chosen() {
+        let theme = |json: &str| serde_json::from_str::<Config>(json).unwrap().theme;
+        assert_eq!(theme(r#"{"tv":"X"}"#), Theme::System);
+        assert_eq!(theme(r#"{"theme":"Dark"}"#), Theme::Dark);
+        assert_eq!(theme(r#"{"theme":"Pink"}"#), Theme::System);
     }
 
     #[test]

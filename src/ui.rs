@@ -1,4 +1,4 @@
-use crate::config::{Config, KeyboardLook};
+use crate::config::{Config, KeyboardLook, Theme};
 use crate::engine::{Cmd, Snapshot, short};
 use crate::room;
 use crate::steam::{self, Layout, Part};
@@ -6,7 +6,7 @@ use crate::sys::Screen;
 use crate::theme::*;
 use crate::update::{self, Update};
 use rune::{Cx, El, ScrollSpec, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Select, SelectAppearance, Slider};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, Slider};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -61,6 +61,12 @@ impl App {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    // Rune is not told the theme: a window made with one reports it as Windows' own from then on.
+    set_night(match s.cfg.theme {
+        Theme::System => cx.system_dark(),
+        Theme::Light => false,
+        Theme::Dark => true,
+    });
     let k = &kit();
     let mut layer = Vec::new();
     let home = !(s.help || s.shortcuts.open || s.settings);
@@ -116,7 +122,14 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let sound = group("Sound")
         .child(setting("TV", "", output(s, k, layer, "tv-output", "TV sound", &s.cfg.tv_audio, |c, v| c.tv_audio = v)))
         .child(setting("Headset", "", output(s, k, layer, "headset-output", "Headset sound", &s.cfg.headset_audio, |c, v| c.headset_audio = v)));
+    let theme = SegmentedControl::new(&["System", "Light", "Dark"], Theme::ALL.iter().position(|t| *t == s.cfg.theme))
+        .label("Theme")
+        .fit()
+        .on_pick(|a: &mut App, i, _| a.change(|c| c.theme = Theme::ALL[i]))
+        .build(k)
+        .key("theme");
     let app = group("TV Mode")
+        .child(setting("Theme", "System follows Windows.", theme))
         .child(setting("Start with Windows", "Opens quietly beside the clock.", toggle(s.snap.starts_with_windows, "Start with Windows", |a| {
             let on = !a.snap.starts_with_windows;
             a.snap.starts_with_windows = on;
@@ -319,7 +332,7 @@ fn toggle(on: bool, label: &str, f: impl Fn(&mut App) + 'static) -> El {
         .px(4.0)
         .center_y()
         .radius(14.0)
-        .fill(if on { *INK } else { rgb(0x6a8391) })
+        .fill(if on { *INK } else { *OFF })
         .on_press(f);
     if on { track.justify_end().child(knob) } else { track.justify_start().child(knob) }
 }

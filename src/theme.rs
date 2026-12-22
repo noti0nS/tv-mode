@@ -1,7 +1,9 @@
-//! Daylight in the room. Yellow is always the picture and red always the sound, as on RCA plugs.
-//! `room.rs` has the colours for when the lights are out.
+//! The room by day and by night. Yellow is always the picture and red always the sound, as on RCA
+//! plugs. `room.rs` has the colours for when the lights are out and the TV is on.
 use rune::{Color, TextStyle};
+use std::ops::Deref;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed};
 
 pub const FONTS: &[&[u8]] = &[
@@ -20,16 +22,45 @@ pub fn rgb(v: u32) -> Color {
     Color { r: c(16), g: c(8), b: c(0), a: 1.0 }
 }
 
-pub static CANVAS: LazyLock<Color> = LazyLock::new(|| rgb(0xe4edf1));
-pub static WALL: LazyLock<Color> = LazyLock::new(|| rgb(0xbcd2dd));
-pub static PANEL: LazyLock<Color> = LazyLock::new(|| rgb(0xf7fafb));
-pub static INK: LazyLock<Color> = LazyLock::new(|| rgb(0x10222d));
-pub static INK_2: LazyLock<Color> = LazyLock::new(|| rgb(0x34505f));
-pub static INK_3: LazyLock<Color> = LazyLock::new(|| rgb(0x48616f));
-/// Something to look at. Darker than the sound cable, so it reads as text.
-pub static WARN: LazyLock<Color> = LazyLock::new(|| rgb(0x98102a));
-pub static PICTURE: LazyLock<Color> = LazyLock::new(|| rgb(0xffc71f));
-pub static SOUND: LazyLock<Color> = LazyLock::new(|| rgb(0xef3d56));
+static NIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Chooses the colours below. Called as each frame starts, on the window's thread.
+pub fn set_night(on: bool) {
+    NIGHT.store(on, Relaxed);
+}
+
+pub fn night() -> bool {
+    NIGHT.load(Relaxed)
+}
+
+/// A colour by day and the one that takes its place by night.
+pub struct Paint(LazyLock<[Color; 2]>);
+
+impl Deref for Paint {
+    type Target = Color;
+    fn deref(&self) -> &Color {
+        &self.0[night() as usize]
+    }
+}
+
+macro_rules! paint {
+    ($day:literal, $night:literal) => {
+        Paint(LazyLock::new(|| [rgb($day), rgb($night)]))
+    };
+}
+
+pub static CANVAS: Paint = paint!(0xe4edf1, 0x14232c);
+pub static WALL: Paint = paint!(0xbcd2dd, 0x223a47);
+pub static PANEL: Paint = paint!(0xf7fafb, 0x1e333f);
+pub static INK: Paint = paint!(0x10222d, 0xe6eff3);
+pub static INK_2: Paint = paint!(0x34505f, 0xb6c8d2);
+pub static INK_3: Paint = paint!(0x48616f, 0x9bb0bc);
+/// A switch that is off.
+pub static OFF: Paint = paint!(0x6a8391, 0x64808f);
+/// Something to look at. Its red is not the sound cable's, so it reads as text.
+pub static WARN: Paint = paint!(0x98102a, 0xff9aa8);
+pub static PICTURE: Paint = paint!(0xffc71f, 0xffc71f);
+pub static SOUND: Paint = paint!(0xef3d56, 0xef3d56);
 
 pub fn line() -> Color {
     INK.alpha(0.12)
@@ -44,7 +75,8 @@ pub fn kit() -> Kit {
     let mut k = Kit::from_palette_focus(PaletteSeed { bg: *CANVAS, fg: *INK, accent: *INK }, PaletteFocus::Custom(*INK_2));
     k.c.layer_01 = *PANEL;
     k.c.border_muted = line();
-    k.c.border_base = line();
+    // The edge of a field. The fields have no other edge, and by night a faint one is lost.
+    k.c.border_base = if night() { INK.alpha(0.3) } else { line() };
     k.c.border_strong = edge();
     k.c.text_base = *INK;
     k.c.text_muted = *INK_2;

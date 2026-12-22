@@ -15,7 +15,7 @@ mod ui;
 mod update;
 
 use engine::{Cmd, Out};
-use rune::{AppSpec, CloseResponse, ColorScheme, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+use rune::{AppSpec, CloseResponse, Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -53,7 +53,6 @@ fn main() {
         ..AppSpec::new("TV Mode", room::SIZE, ui::App::new, ui::view)
     })
     .args(args.into_iter().filter(|a| a != "--background"))
-    .color_scheme(ColorScheme::Light)
     .titlebar(Titlebar::new(36.0))
     // A still settings window needs no GPU. With one, a driver thread spins a full core while it is open
     // (seen on a Radeon RX 9060 XT, Rune 6974465).
@@ -73,7 +72,10 @@ fn main() {
     let handle = app.handle();
     let for_ui = tx.clone();
     let later = handle.clone();
+    // Read here as well as by the engine, so the window does not open in the wrong colours.
+    let theme = config::load::<config::Config>(config::SETTINGS).unwrap_or_default().theme;
     handle.update(move |a, _| {
+        a.cfg.theme = theme;
         a.send = Some(for_ui);
         a.later = Some(Arc::new(move |f: ui::Change| later.update(move |a, _| f(a))));
     });
