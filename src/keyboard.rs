@@ -5,6 +5,7 @@
 //! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
 use crate::config::KeyboardLook;
 use crate::{note, sys};
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::XboxController::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -370,13 +372,46 @@ fn send(act: Act) {
 
 // ---------- Keeping Steam's mouse and keys out ----------
 
-/// Drops made-up key presses that are not ours. Releases pass, so no key is left stuck down.
+/// Decides what gets past while the keyboard is open. Letting go counts as much as pressing: Windows
+/// opens the context menu when the right button comes up, even if it never saw it go down.
+struct Gate {
+    /// Keys and mouse buttons already down when we opened. Their release passes, so none is left stuck.
+    held: [bool; 256],
+}
+
+impl Gate {
+    fn new() -> Self {
+        let mut held: [bool; 256] = std::array::from_fn(|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
+        // With the mouse buttons swapped, the state and the messages may name them differently.
+        if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+            let either = held[VK_LBUTTON.0 as usize] || held[VK_RBUTTON.0 as usize];
+            held[VK_LBUTTON.0 as usize] = either;
+            held[VK_RBUTTON.0 as usize] = either;
+        }
+        Gate { held }
+    }
+
+    fn passes(&mut self, vk: usize, up: bool, made_up: bool) -> bool {
+        let was_held = up && self.held.get_mut(vk).is_some_and(std::mem::take);
+        !made_up || was_held
+    }
+}
+
+thread_local! {
+    /// Lives on the thread that has the hooks, the only one Windows calls them on.
+    static GATE: RefCell<Option<Gate>> = const { RefCell::new(None) };
+}
+
+fn passes(vk: usize, up: bool, made_up: bool) -> bool {
+    GATE.with_borrow_mut(|g| g.as_mut().is_none_or(|g| g.passes(vk, up, made_up)))
+}
+
 unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if code >= 0 {
             let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-            let made_up = k.flags.contains(LLKHF_INJECTED) && k.dwExtraInfo != OURS;
-            if made_up && !k.flags.contains(LLKHF_UP) {
+            let ours = k.dwExtraInfo == OURS;
+            if !ours && !passes(k.vkCode as usize, k.flags.contains(LLKHF_UP), k.flags.contains(LLKHF_INJECTED)) {
                 return LRESULT(1);
             }
         }
@@ -388,8 +423,16 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
     unsafe {
         if code >= 0 {
             let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
-            let up = [WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP, WM_XBUTTONUP].contains(&(wp.0 as u32));
-            if m.flags & LLMHF_INJECTED != 0 && !up {
+            let released = match wp.0 as u32 {
+                WM_LBUTTONUP => Some(VK_LBUTTON),
+                WM_RBUTTONUP => Some(VK_RBUTTON),
+                WM_MBUTTONUP => Some(VK_MBUTTON),
+                WM_XBUTTONUP if m.mouseData >> 16 == 1 => Some(VK_XBUTTON1),
+                WM_XBUTTONUP => Some(VK_XBUTTON2),
+                _ => None,
+            };
+            let vk = released.map_or(0, |vk| vk.0 as usize);
+            if !passes(vk, released.is_some(), m.flags & LLMHF_INJECTED != 0) {
                 return LRESULT(1);
             }
         }
@@ -397,23 +440,43 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
     }
 }
 
-struct Hooks(Vec<HHOOK>);
+/// The hooks, on a thread that does nothing else: Windows lets input through, and in time removes
+/// the hook, when the answer is late, and drawing or asking for controllers can take a while.
+struct Hooks {
+    thread: Option<std::thread::JoinHandle<()>>,
+    id: u32,
+}
 
 impl Hooks {
-    unsafe fn new() -> Result<Self> {
-        unsafe {
-            let mut h = Hooks(Vec::new());
-            h.0.push(SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0)?);
-            h.0.push(SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0)?);
-            Ok(h)
-        }
+    fn new() -> Result<Self> {
+        let (ready, started) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            let mut m = MSG::default();
+            // Makes the message queue, so the request to stop has somewhere to go.
+            let _ = PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE);
+            let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), None, 0);
+            let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0);
+            // After hooking and before the first message, so nothing changes in between.
+            GATE.set(Some(Gate::new()));
+            let failed = keys.as_ref().err().or(mouse.as_ref().err()).cloned();
+            let ok = failed.is_none();
+            let _ = ready.send(failed.map_or(Ok(GetCurrentThreadId()), Err));
+            while ok && GetMessageW(&mut m, None, 0, 0).0 > 0 {}
+            for h in [keys, mouse].into_iter().flatten() {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        });
+        let id = started.recv().unwrap_or_else(|_| Err(E_FAIL.into()))?;
+        Ok(Hooks { thread: Some(thread), id })
     }
 }
 
 impl Drop for Hooks {
     fn drop(&mut self) {
-        for h in &self.0 {
-            let _ = unsafe { UnhookWindowsHookEx(*h) };
+        let _ = unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
 }
@@ -433,11 +496,12 @@ fn pump() {
 
 unsafe fn run(pad: Pad) -> Result<()> {
     unsafe {
+        // Before anything else: a trigger pulled while the window is being made would click.
+        let _hooks = Hooks::new()?;
         let mut view = View::new(look())?;
         let mut keys = Keys::new(pad);
         view.draw(&keys.state)?;
         let _ = ShowWindow(view.window, SW_SHOWNOACTIVATE);
-        let _hooks = Hooks::new()?;
         let mut missing: Option<Instant> = None;
         'open: while !CLOSE.load(SeqCst) {
             MsgWaitForMultipleObjects(None, false, 8, QS_ALLINPUT);
@@ -468,11 +532,16 @@ unsafe fn run(pad: Pad) -> Result<()> {
             remember(view.look());
         }
         let _ = ShowWindow(view.window, SW_HIDE);
-        // Steam reads the same buttons a moment apart: keep blocking until it is done with B.
-        let until = Instant::now() + Duration::from_millis(200);
-        while Instant::now() < until {
+        // Steam reads the same buttons a moment apart: keep blocking until every button is let go
+        // and Steam is done with it, but not for ever if one is stuck.
+        let closed = Instant::now();
+        let mut free = closed;
+        while free.elapsed() < Duration::from_millis(200) && closed.elapsed() < Duration::from_secs(3) {
             MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
             pump();
+            if read_pad().is_some_and(|p| p.buttons != 0 || p.triggers != [false; 2]) {
+                free = Instant::now();
+            }
         }
         Ok(())
     }
@@ -854,6 +923,84 @@ mod tests {
         k.step(button(XINPUT_GAMEPAD_RIGHT_THUMB), later(90));
         k.step(rest, later(100));
         assert_eq!(k.step(button(XINPUT_GAMEPAD_A), later(110)), [Act::Placed]);
+    }
+
+    #[test]
+    fn only_what_was_held_before_opening_is_released() {
+        let (right, ctrl) = (VK_RBUTTON.0 as usize, VK_LCONTROL.0 as usize);
+        let mut g = Gate { held: [false; 256] };
+        g.held[ctrl] = true;
+        // Steam's right click: neither half gets through.
+        assert!(!g.passes(right, false, true));
+        assert!(!g.passes(right, true, true));
+        // Ctrl was down when it opened: let go once, and blocked from then on.
+        assert!(g.passes(ctrl, true, true));
+        assert!(!g.passes(ctrl, false, true));
+        assert!(!g.passes(ctrl, true, true));
+        // A real mouse and keyboard always work.
+        assert!(g.passes(right, false, false) && g.passes(right, true, false));
+    }
+
+    /// Sends real input, so it runs only when asked: `cargo test -- --ignored hooks`.
+    #[test]
+    #[ignore = "sends input to the desktop"]
+    fn hooks_stop_made_up_input() {
+        static SEEN: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+        // Hooked first, so Windows calls it last: it sees only what the keyboard lets through.
+        unsafe extern "system" fn see_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe {
+                let k = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+                if k.flags.contains(LLKHF_INJECTED) {
+                    SEEN.lock().unwrap().push((wp.0 as u32, k.vkCode));
+                }
+                CallNextHookEx(None, code, wp, lp)
+            }
+        }
+        unsafe extern "system" fn see_mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+            unsafe {
+                let m = &*(lp.0 as *const MSLLHOOKSTRUCT);
+                if m.flags & LLMHF_INJECTED != 0 {
+                    SEEN.lock().unwrap().push((wp.0 as u32, 0));
+                }
+                CallNextHookEx(None, code, wp, lp)
+            }
+        }
+        let key = |vk: VIRTUAL_KEY, flags, extra| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, dwExtraInfo: extra, ..Default::default() } },
+        };
+        let mouse = |flags| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } } };
+        let settle = |all: &[INPUT]| {
+            assert_eq!(unsafe { SendInput(all, size_of::<INPUT>() as i32) }, all.len() as u32);
+            let until = Instant::now() + Duration::from_millis(150);
+            while Instant::now() < until {
+                unsafe { MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT) };
+                pump();
+            }
+            std::mem::take(&mut *SEEN.lock().unwrap())
+        };
+        let (down, up) = (KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP);
+        let f24 = u32::from(VK_F24.0);
+        unsafe {
+            let watch = [
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(see_key), None, 0).unwrap(),
+                SetWindowsHookExW(WH_MOUSE_LL, Some(see_mouse), None, 0).unwrap(),
+            ];
+            assert_eq!(settle(&[key(VK_F24, down, 0)]), [(WM_KEYDOWN, f24)]);
+            let hooks = Hooks::new().unwrap();
+            // Down since before: its release passes.
+            assert_eq!(settle(&[key(VK_F24, up, 0)]), [(WM_KEYUP, f24)]);
+            assert_eq!(settle(&[key(VK_F24, down, 0), key(VK_F24, up, 0)]), []);
+            assert_eq!(settle(&[mouse(MOUSEEVENTF_RIGHTDOWN), mouse(MOUSEEVENTF_RIGHTUP)]), []);
+            assert_eq!(settle(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]), []);
+            // Our own keys still type.
+            assert_eq!(settle(&[key(VK_F24, down, OURS), key(VK_F24, up, OURS)]), [(WM_KEYDOWN, f24), (WM_KEYUP, f24)]);
+            drop(hooks);
+            assert_eq!(settle(&[key(VK_F24, down, 0), key(VK_F24, up, 0)]).len(), 2);
+            for h in watch {
+                let _ = UnhookWindowsHookEx(h);
+            }
+        }
     }
 
     #[test]
