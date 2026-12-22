@@ -111,12 +111,12 @@ pub fn fetch(r: &Release) -> Result<PathBuf, String> {
 }
 
 /// Starts the installer, which waits for this copy to quit, replaces it and opens the new one.
-/// `quiet` opens it in the notification area only. If the install fails, this copy opens again.
-pub fn install(pkg: &Path, quiet: bool) -> Result<(), String> {
+/// `hidden` opens it in the notification area only. If the install fails, this copy opens again.
+pub fn install(pkg: &Path, hidden: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let here = exe.parent().ok_or("TV Mode's folder was not found.")?;
     let log = folder().join("install.log");
-    let args = if quiet { " -ArgumentList '--background'" } else { "" };
+    let args = if hidden { " -ArgumentList '--background'" } else { "" };
     let command = format!(
         "'Waiting for TV Mode to close' | Out-File '{log}'; Wait-Process -Id {pid} -Timeout 60 -ErrorAction SilentlyContinue; \
          try {{ & '{script}' -Folder '{here}' -NoPrompt -NoSteamLayout -NoShortcut -NoStart *>> '{log}' }} \

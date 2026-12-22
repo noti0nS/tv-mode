@@ -130,12 +130,12 @@ Open it through `explorer.exe` as shown. Started directly, it can close together
 
 Then ask the person to do these, since only they can see and press them:
 
-1. In the window, check the TV and the two sounds, and turn on **Start with Windows** if they want it. Do not write that registry entry yourself.
+1. In the window, check that the picture goes to the TV and where the sound goes. In **Settings**, check the two outputs under **Sound**, and turn on **Start with Windows** if they want it. Do not write that registry entry yourself.
 2. Open Big Picture. It should move to the TV.
 3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back.
 4. On the desktop, press **Y** with a text box selected: the floating keyboard opens.
 
-Finish by telling them the buttons (README.md, "Controller") and that **Controller help** in the program lists them all.
+Finish by telling them the buttons (README.md, "Controller") and that **Controller** in the program lists them all.
 
 ### When something fails
 
@@ -148,9 +148,9 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | One of their own shortcuts also brings Big Picture to the front | Their Steam layout is from 0.1.0, so Steam sees only the Xbox button. Run `Apply-SteamLayout.ps1` again |
 | "Another program is using one of these shortcuts" | Something else holds Ctrl+Alt+F5, F6, F7 or F8. The controller buttons send those keys, so close it or change its shortcut |
 | "... is not connected" | That TV or headset is off. Turn it on and try again |
-| "Click the screen that is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
-| "Big Picture is already open" | It was open before TV Mode. Press **Move to TV** |
-| An update fails | The reason shows under **TV Mode version**; the installer's output is in `%TEMP%\tv-mode-update\install.log` |
+| "Choose which screen is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
+| "Big Picture is already open" | It was open before TV Mode. Press **Move it to the TV** |
+| An update fails | The reason shows under **TV Mode version** in **Settings**; the installer's output is in `%TEMP%\tv-mode-update\install.log` |
 | The floating keyboard ignores the controller | It reads XInput, so the controller must be Xbox-style or in XInput mode |
 
 It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mode.exe" --update` prints the version and any newer one. To remove it, follow the same section.

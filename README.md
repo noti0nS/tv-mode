@@ -10,8 +10,8 @@ You need Windows 10 or 11 (64-bit), Steam, a TV connected as a screen, and an Xb
 2. Right-click it, choose **Extract All**, and open the new folder.
 3. Double-click **Install.cmd**. The program is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 4. It installs the controller buttons in Steam. If Steam is closed, this happens by itself. If it is open, it asks first: answer `y`, and Steam closes and reopens, so close any game first.
-5. TV Mode opens. Click the screen that is your TV, and check **TV sound** and **Headset sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
-6. Turn on **Start with Windows** if you want it always ready.
+5. TV Mode opens. Check the sentence under the drawing: press the underlined words to choose the TV (yellow, the picture) and where the sound goes (red). In **Settings**, check both outputs under **Sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
+6. In **Settings**, turn on **Start with Windows** if you want it always ready.
 
 It goes in the `TVMode` folder inside your user folder, with a shortcut on the desktop.
 
@@ -39,13 +39,13 @@ On the desktop:
 | LB + Y | Big Picture on the TV |
 | LB + X | Sound: TV or headset |
 
-The app's **Controller help** screen lists every button. On a keyboard: Ctrl+Alt+F5 keyboard, F6 desktop, F7 Big Picture, F8 sound.
+**Controller** in the app lists every button. On a keyboard: Ctrl+Alt+F5 keyboard, F6 desktop, F7 Big Picture, F8 sound.
 
 Steam has to be running for the buttons above to work, because they come from Steam Input.
 
 ### Your own shortcuts
 
-In the app, **Your shortcuts**, **Set up**. Seven combinations are yours: Xbox with the D-pad (up, down, left, right), B, LT, or a press of the right stick. Each one can:
+In the app, **Settings**, **Your shortcuts**, **Set up**. Seven combinations are yours: Xbox with the D-pad (up, down, left, right), B, LT, or a press of the right stick. Each one can:
 
 - open any program in the Start menu
 - do something: capture part of the screen, show the desktop, close the window in front, Task Manager, play or pause, mute, lock, sleep
@@ -57,20 +57,20 @@ They work everywhere, and changing them does not touch Steam. If you never chang
 ## If something is wrong
 
 - **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
-- **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
+- **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app's **Settings** and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
 - **Xbox + A opens Steam's quick access menu, or the layout says a controller "has a layout of its own"**: a desktop or Xbox button layout was made in Steam for that one controller, and Steam uses it in place of TV Mode's. Press **Install** beside **Steam controller layout**: it takes those out (they are backed up) so TV Mode's applies.
 - **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Press **Update** beside **Steam controller layout**.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
 - **An update fails**: the reason is under **TV Mode version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
-- **Big Picture stays on the monitor**: click the screen that is your TV in the app, and keep **Switch automatically** on.
+- **Big Picture stays on the monitor**: choose your TV in the app (the words underlined in yellow), and keep **Move it to the TV by itself** on in **Settings**.
 
 ## Update or remove
 
-TV Mode updates itself. It looks for a new release on GitHub when it opens and every 6 hours. With **Update by itself** on, it installs it while Big Picture is closed: it closes for a moment and opens again in the notification area. Turned off, **TV Mode version** in the app shows the new version and an **Update** button. Either way the download is checked against its published SHA-256 first, and your settings stay.
+TV Mode updates itself. It looks for a new release on GitHub when it opens and every 6 hours. With **Update by itself** on, it installs it while Big Picture is closed: it closes for a moment and opens again as it was, with its window or only beside the clock. Turned off, **TV Mode version** in **Settings** shows the new version and an **Update** button. Either way the download is checked against its published SHA-256 first, and your settings stay.
 
 To update by hand, right-click the icon beside the clock, choose **Quit**, and install the new version the same way.
 
-To remove it, turn off **Start with Windows** in the app, quit it from its icon, put the Steam buttons back, then delete the `TVMode` folder and the desktop shortcut. This puts the Steam buttons back as they were before the last time they were installed (Steam closes and reopens):
+To remove it, turn off **Start with Windows** in the app's **Settings**, quit it from its icon, put the Steam buttons back, then delete the `TVMode` folder and the desktop shortcut. This puts the Steam buttons back as they were before the last time they were installed (Steam closes and reopens):
 
     powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\TVMode\Apply-SteamLayout.ps1" -Undo
 
@@ -84,7 +84,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 
     cargo build --release
     cargo test
-    target/release/tv-mode.exe --scene help --snap out.png   # waiting, playing, already-open, problem, help, menu
+    target/release/tv-mode.exe --scene help --snap out.png   # waiting, playing, tv-off, settings, help; all are in src/ui.rs
     pwsh tools/Package.ps1                                   # the release zip, in target/package
 
 ## Code
@@ -92,7 +92,8 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/engine.rs`: the background thread that watches and switches
 - `src/sys.rs`: screens, sound, the Big Picture window, start with Windows
 - `src/keyboard.rs`: the floating controller keyboard
-- `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window
+- `src/room.rs`: the first screen, with the TV, the headset and their cables
+- `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window, its settings and help
 - `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
 - `src/note.rs`: the short note shown when the sound changes
 - `src/steam.rs`: whether the Steam controller layout is in place, and installing it

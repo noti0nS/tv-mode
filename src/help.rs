@@ -1,7 +1,7 @@
 //! The help screen: every controller button, grouped by where it works.
 use crate::theme::*;
 use crate::ui::App;
-use rune::{Color, El, col, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 struct Mode {
@@ -111,7 +111,7 @@ pub fn view(k: &Kit) -> El {
                 col()
                     .w_full()
                     .gap(2.0)
-                    .child(text(m.name).font(label()).color(*GLOW))
+                    .child(text(m.name).font(group_name()).color(*INK))
                     .child(text(m.how).font(small()).color(*INK_2)),
             );
         if !m.keys.is_empty() {
@@ -127,7 +127,7 @@ pub fn view(k: &Kit) -> El {
                         .py(8.0)
                         .center_y()
                         .child(row().w(230.0).child(
-                            row().px(8.0).py(3.0).radius(6.0).border(1.0, Color::WHITE.alpha(0.14)).child(text(*button).font(mono()).color(*INK)),
+                            row().px(8.0).py(3.0).radius(6.0).border(1.0, edge()).child(text(*button).font(mono()).color(*INK)),
                         ))
                         .child(text(*what).w(0.0).grow(1.0).wrap().font(body()).color(*INK_2)),
                 );

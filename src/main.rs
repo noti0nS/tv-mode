@@ -5,6 +5,7 @@ mod engine;
 mod help;
 mod keyboard;
 mod note;
+mod room;
 mod shortcut_page;
 mod shortcuts;
 mod steam;
@@ -45,14 +46,14 @@ fn main() {
     }
 
     let mut app = rune::App::new(AppSpec::<ui::App> {
-        min_size: Some((720.0, 560.0)),
+        min_size: Some(room::SIZE),
         scenes: ui::SCENES,
         fonts: theme::FONTS,
         families: theme::FAMILIES,
-        ..AppSpec::new("TV Mode", (860.0, 900.0), ui::App::new, ui::view)
+        ..AppSpec::new("TV Mode", room::SIZE, ui::App::new, ui::view)
     })
     .args(args.into_iter().filter(|a| a != "--background"))
-    .color_scheme(ColorScheme::Dark)
+    .color_scheme(ColorScheme::Light)
     .titlebar(Titlebar::new(36.0))
     // A still settings window needs no GPU. With one, a driver thread spins a full core while it is open
     // (seen on a Radeon RX 9060 XT, Rune 6974465).
@@ -110,8 +111,9 @@ fn main() {
     *tray.lock().unwrap() = made.ok();
 
     let tray_state = tray.clone();
+    let window = handle.clone();
     let worker = std::thread::spawn(move || {
-        engine::run(rx, move |out| match out {
+        let out = move |out| match out {
             Out::Config(c) => handle.update(move |a, _| a.cfg = c),
             Out::Snapshot(s) => {
                 if let Some(t) = tray_state.lock().unwrap().as_ref() {
@@ -122,7 +124,8 @@ fn main() {
             }
             Out::Toast(m) => note::show(m),
             Out::Quit => handle.quit(),
-        })
+        };
+        engine::run(rx, out, move || window.is_visible())
     });
     app.run();
     // Covers an end that did not come from the tray, so screens are never left moved.
@@ -174,7 +177,7 @@ fn tray_icon(on: bool) -> TrayIcon {
             let inner = (5..27).contains(&x) && (8..20).contains(&y);
             let stand = (10..22).contains(&x) && (25..28).contains(&y);
             let c = if inner {
-                if on { [255, 180, 92, 255] } else { [0, 0, 0, 0] }
+                if on { [255, 199, 31, 255] } else { [0, 0, 0, 0] }
             } else if body || stand {
                 [237, 237, 239, 255]
             } else {

@@ -3,7 +3,7 @@ use crate::engine::Cmd;
 use crate::shortcuts::{self, Action, BUTTONS, Button, Shortcut, TASKS, Task};
 use crate::theme::*;
 use crate::ui::App;
-use rune::{Color, El, TextEdit, col, el, row, text};
+use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{Button as Press, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
 
 #[derive(Default)]
@@ -121,7 +121,7 @@ fn panel() -> El {
 }
 
 fn pill(s: String) -> El {
-    row().child(row().px(8.0).py(3.0).radius(6.0).border(1.0, Color::WHITE.alpha(0.14)).child(text(s).font(mono()).color(*INK)))
+    row().child(row().px(8.0).py(3.0).radius(6.0).border(1.0, edge()).child(text(s).font(mono()).color(*INK)))
 }
 
 fn list(s: &App, k: &Kit) -> El {
@@ -210,9 +210,10 @@ fn options(rows: Vec<(String, bool, Action)>) -> El {
                 .px(14.0)
                 .radius(10.0)
                 .center_y()
-                .hover(Color::WHITE.alpha(0.06))
+                .hover(INK.alpha(0.06))
                 .on_press(move |a: &mut App| save(a, name.clone(), action.clone()))
-                .child(text(title).w(0.0).grow(1.0).font(label()).color(if now { *GLOW } else { *INK }).max_lines(1)),
+                .child(text(title).w(0.0).grow(1.0).font(label()).color(*INK).max_lines(1))
+                .child(text(if now { "In use" } else { "" }).font(small()).color(*INK_2)),
         );
     }
     p
@@ -284,7 +285,7 @@ fn typed(s: &App, k: &Kit, edit: &TextEdit, example: &str, field: fn(&mut App) -
         .w_full()
         .gap(12.0)
         .child(row().w_full().gap(10.0).center_y().child(col().w(0.0).grow(1.0).child(input)).child(button("Save", ButtonVariant::Contrast).on_press(done).build(k).key("typed-save")))
-        .child(text(if refused { wrong } else { help }).font(small()).color(if refused { *GLOW } else { *INK_2 }))
+        .child(text(if refused { wrong } else { help }).font(small()).color(if refused { *WARN } else { *INK_2 }))
 }
 
 // ---------- Example states, for snapshots ----------

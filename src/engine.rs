@@ -15,7 +15,11 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub enum Cmd {
     Configure(Config),
     Start,
+    /// Close Big Picture. Things go back as when it is closed by hand.
+    Close,
     SwitchSound,
+    /// Send the sound to the TV or the headset now.
+    Sound(Sound),
     SwitchDesktop,
     Keyboard,
     StartWithWindows(bool),
@@ -63,6 +67,7 @@ const LAYOUT_EVERY: Duration = Duration::from_secs(5);
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long Steam gets to open it after we ask.
 const OPENING: Duration = Duration::from_secs(60);
+pub const TV_MISSING: &str = "The TV was not found. Switch it on and check the HDMI cable.";
 const KEY_START: i32 = 1;
 const KEY_SOUND: i32 = 2;
 const KEY_DESKTOP: i32 = 3;
@@ -113,7 +118,7 @@ impl Resting {
 struct Getting {
     rx: Receiver<Result<PathBuf, String>>,
     release: Release,
-    /// Started by itself: it waits for a quiet moment, and the new copy opens in the notification area.
+    /// Started by itself: it waits for a quiet moment.
     quiet: bool,
     ready: Option<PathBuf>,
 }
@@ -123,6 +128,8 @@ struct Engine<F: Fn(Out)> {
     snap: Snapshot,
     sent: Option<Snapshot>,
     out: F,
+    /// Whether the window is on screen. Minimized counts.
+    shown: Box<dyn Fn() -> bool>,
     was_open: bool,
     resting: Resting,
     last_seen: Option<Instant>,
@@ -135,7 +142,7 @@ struct Engine<F: Fn(Out)> {
     quit: bool,
 }
 
-pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
+pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'static) {
     sys::init_com();
     let saved: Option<Config> = config::load(SETTINGS);
     let first_run = saved.is_none();
@@ -144,6 +151,7 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out)) {
         snap: Snapshot { starts_with_windows: sys::starts_with_windows(), ..Default::default() },
         sent: None,
         out,
+        shown: Box::new(shown),
         was_open: false,
         resting: Resting::default(),
         last_seen: None,
@@ -286,13 +294,10 @@ impl<F: Fn(Out)> Engine<F> {
             }
             Cmd::SwitchSound => {
                 let to = if self.snap.output.as_ref() == Some(&self.cfg.tv_audio) { Sound::Headset } else { Sound::Tv };
-                let r = self.set_sound(to);
-                if r.is_ok() {
-                    (self.out)(Out::Toast(if to == Sound::Tv { "Sound on the TV" } else { "Sound on the headset" }.into()));
-                }
-                self.keep(r);
-                self.read();
+                self.send_sound(to);
             }
+            Cmd::Sound(to) => self.send_sound(to),
+            Cmd::Close => sys::close_big_picture(),
             Cmd::Start => {
                 if let Some(h) = self.read() {
                     if sys::minimized(h) {
@@ -328,6 +333,15 @@ impl<F: Fn(Out)> Engine<F> {
             }
             Cmd::Quit => {}
         }
+    }
+
+    fn send_sound(&mut self, to: Sound) {
+        let r = self.set_sound(to);
+        if r.is_ok() {
+            (self.out)(Out::Toast(if to == Sound::Tv { "Sound on the TV" } else { "Sound on the headset" }.into()));
+        }
+        self.keep(r);
+        self.read();
     }
 
     /// Nothing would be lost by TV Mode closing for a moment.
@@ -400,7 +414,8 @@ impl<F: Fn(Out)> Engine<F> {
             return;
         }
         let g = self.getting.take().unwrap();
-        match update::install(g.ready.as_deref().unwrap(), quiet) {
+        // The new copy opens the way this one is: with its window, or only beside the clock.
+        match update::install(g.ready.as_deref().unwrap(), quiet && !(self.shown)()) {
             Ok(()) => {
                 (self.out)(Out::Toast(format!("Updating TV Mode to {}", g.release.version)));
                 self.quit = true;
@@ -448,7 +463,7 @@ impl<F: Fn(Out)> Engine<F> {
             Sound::Leave => return Ok(()),
         };
         if name.is_empty() {
-            return Err("Choose the TV and headset outputs below first.".into());
+            return Err("Choose the TV and headset sound in Settings first.".into());
         }
         let outputs = sys::outputs()?;
         let id = sys::output_id(&outputs, name)
@@ -458,7 +473,7 @@ impl<F: Fn(Out)> Engine<F> {
 
     fn begin(&mut self, h: HWND) -> Result<(), String> {
         if self.cfg.tv.is_empty() {
-            return Err("Click the screen that is your TV first.".into());
+            return Err("Choose which screen is your TV first.".into());
         }
         let mut screens = sys::screens()?;
         if !screens.iter().any(|s| s.id == self.cfg.tv) {
@@ -467,7 +482,7 @@ impl<F: Fn(Out)> Engine<F> {
             screens = sys::screens()?;
         }
         let to = sys::with_main(&screens, &self.cfg.tv)
-            .ok_or("The TV was not found. Switch it on and check the HDMI cable.")?;
+            .ok_or(TV_MISSING)?;
         if !self.snap.active && self.cfg.restore {
             let before = Before {
                 audio: sys::default_output(),

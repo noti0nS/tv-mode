@@ -318,6 +318,10 @@ pub fn open_big_picture() {
     unsafe { ShellExecuteW(None, w!("open"), w!("steam://open/bigpicture"), None, None, SW_SHOWNORMAL) };
 }
 
+pub fn close_big_picture() {
+    unsafe { ShellExecuteW(None, w!("open"), w!("steam://close/bigpicture"), None, None, SW_SHOWNORMAL) };
+}
+
 // ---------- Start when you sign in ----------
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
