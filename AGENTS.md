@@ -2,7 +2,7 @@
 
 TV Mode is a Windows program that moves Steam Big Picture to a TV, switches the sound, and lets an Xbox-style controller run the desktop. Most people who send you here want it **installed and set up**. That is the first part. Working on the code is the second.
 
-Talk to the person in their own language. The program itself is in English.
+Talk to the person in their own language. The program follows the language Windows is set to, and speaks English when it does not have that one. Names in this guide are the English ones.
 
 ## Install it for someone
 
@@ -83,6 +83,7 @@ Tell the person which screen looks like the TV and which outputs look like the T
 | `tv` | The `id` of a screen from `--devices`, copied exactly |
 | `tv_audio`, `headset_audio` | The `name` of an output from `--devices`, copied exactly |
 | `theme` | Colours of the window: `System` (as Windows is set, also when left out), `Light` or `Dark` |
+| `language` | What the program says: `System` (as Windows is set, also when left out), `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `pl`, `tr`, `ru`, `ja`, `ko` or `zh-CN` |
 
 What TV Mode does by itself on the sofa is under `sofa`, and all of it is on when left out. Write only what the person wants changed:
 
@@ -174,6 +175,7 @@ It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mod
 ## Work on the code
 
 - Rust and [Rune](https://github.com/anomalyco/rune), Windows only. README.md, "Build" and "Code", has the commands and what each file does.
+- What the program says goes through `t`, `tf` or `tn!` (`src/i18n.rs`), with the English sentence written there as the key. A new or changed sentence needs its line in every `lang/*.json`; `cargo test` says which are missing. `--lang pt-BR` shows one language with `--scene` or `--overlay`.
 - Run `cargo test` before finishing. Check the look in both themes with `--scene <name> --theme light --snap out.png` (and `--theme dark`), which opens no window and does not disturb a running copy.
 - Rune's revision is pinned, and its patches in `Cargo.toml` must use the same one.
 - What shows on the TV is drawn by `src/overlay.rs`, not by Rune. Check it with `--overlay <name> out.bmp`.

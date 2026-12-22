@@ -4,6 +4,7 @@
 //! by night follows the theme.
 use crate::config::{Config, Sound};
 use crate::engine::{Cmd, End, Snapshot, TV_MISSING, short};
+use crate::i18n::{t, tf};
 use crate::steam::Layout;
 use crate::sys::Screen;
 use crate::theme::*;
@@ -271,7 +272,7 @@ fn monitors(s: &App, l: Light, n: Now) -> Vec<El> {
                 return m;
             }
             m.role("button")
-                .label(format!("{}. Use this screen as the TV", d.name))
+                .label(tf("{name}. Use this screen as the TV", &[("name", &d.name)]))
                 .focusable(true)
                 .hit()
                 .hover(l.monitor_ink.alpha(0.08))
@@ -292,16 +293,16 @@ fn tv(s: &App, l: Light, n: Now) -> El {
     let base = col().key("tv").w(440.0).h(248.0).px(26.0).pt(22.0).pb(12.0).justify_between().items_start().radius(8.0);
     let Some(d) = the_tv(s) else {
         // Off, its name is known only from its sound.
-        let name = if n == Now::NoTv || s.cfg.tv_audio.is_empty() { "Your TV" } else { short(&s.cfg.tv_audio) };
+        let name = if n == Now::NoTv || s.cfg.tv_audio.is_empty() { t("Your TV") } else { short(&s.cfg.tv_audio) };
         let note = match n {
             Now::Looking => "",
-            Now::NoTv => "Not chosen yet",
-            Now::Waiting => "Not answering yet",
-            _ => "Not connected",
+            Now::NoTv => t("Not chosen yet"),
+            Now::Waiting => t("Not answering yet"),
+            _ => t("Not connected"),
         };
         return base.border(3.0, l.metal).border_dash(9.0, 6.0).child(names(name, note.into(), l.ink));
     };
-    let note = if s.snap.active && d.main() { format!("{}, main screen", size(d)) } else { size(d) };
+    let note = if s.snap.active && d.main() { tf("{size}, main screen", &[("size", &size(d))]) } else { size(d) };
     let mut b = base.fill(l.tv).border(6.0, l.casing).child(names(&d.name, note, l.tv_ink));
     if s.snap.active {
         // Big Picture's row of games.
@@ -319,7 +320,7 @@ fn tv(s: &App, l: Light, n: Now) -> El {
         row()
             .key("sound-tv")
             .role("button")
-            .label(if here { sound_here(s) } else { "Send the sound to the TV" })
+            .label(if here { sound_here(s) } else { t("Send the sound to the TV") })
             .focusable(true)
             .hit()
             .h(40.0)
@@ -331,7 +332,7 @@ fn tv(s: &App, l: Light, n: Now) -> El {
             .hover(l.tv_ink.alpha(0.1))
             .on_press(|a: &mut App| send_sound(a, Sound::Tv))
             .child(canvas(speaker).w(18.0).h(18.0))
-            .child(text(if here { sound_here(s) } else { "Send the sound here" }).font(label()).color(l.tv_ink)),
+            .child(text(if here { sound_here(s) } else { t("Send the sound here") }).font(label()).color(l.tv_ink)),
     )
 }
 
@@ -343,22 +344,22 @@ fn names(name: &str, note: String, ink: Color) -> El {
 }
 
 fn sound_here(s: &App) -> &'static str {
-    if s.snap.active { "Sound is here" } else { "Sound goes here" }
+    if s.snap.active { t("Sound is here") } else { t("Sound goes here") }
 }
 
 fn headset(s: &App, l: Light) -> El {
     let here = sound_at(&s.cfg, &s.snap) == Some(Sound::Headset);
     let chosen = !s.cfg.headset_audio.is_empty();
     let off = chosen && !s.snap.outputs.is_empty() && !s.snap.outputs.contains(&s.cfg.headset_audio);
-    let name = if chosen { short(&s.cfg.headset_audio) } else { "Headset" };
+    let name = if chosen { short(&s.cfg.headset_audio) } else { t("Headset") };
     let note = if !chosen {
-        "Not chosen yet"
+        t("Not chosen yet")
     } else if off {
-        "Turned off"
+        t("Turned off")
     } else if here {
         sound_here(s)
     } else {
-        "Send sound here"
+        t("Send sound here")
     };
     col()
         .key("sound-headset")
@@ -380,7 +381,7 @@ fn headset(s: &App, l: Light) -> El {
                 .items_center()
                 .justify_end()
                 .child(text(name.to_string()).font(TextStyle::new(13.0, 600.0).lh(17.0)).color(l.ink).wrap().max_lines(2).align(Align::Center))
-                .child(text(note).font(note_text()).color(if off { l.warn } else { l.ink })),
+                .child(text(note).font(note_text()).color(if off { l.warn } else { l.ink }).wrap().max_lines(2).align(Align::Center)),
         )
 }
 
@@ -406,67 +407,114 @@ fn strong() -> TextStyle {
     TextStyle { weight: 600.0, ..say() }
 }
 
+/// A stretch of a sentence, as items of a row that wraps. English is short enough to stay in one
+/// piece. Other languages run longer, so they go word by word; what has no spaces wraps inside.
+fn pieces(stretch: &str, ink: Color) -> Vec<El> {
+    let part = |t: &str| text(t.to_string()).font(say()).color(ink);
+    let stretch = stretch.trim();
+    if stretch.is_empty() {
+        Vec::new()
+    } else if crate::i18n::code() == "en" {
+        vec![part(stretch)]
+    } else {
+        stretch.split_whitespace().map(|w| part(w).max_w(864.0).wrap()).collect()
+    }
+}
+
+/// A translated sentence with things to press in it, in the order the translation puts them.
+/// `thing` makes what stands for each `{name}`.
+fn sentence(template: &str, ink: Color, mut thing: impl FnMut(&str) -> El) -> Vec<El> {
+    let mut all = template.split('{');
+    let mut out = pieces(all.next().unwrap_or_default(), ink);
+    for part in all {
+        let Some((name, rest)) = part.split_once('}') else { continue };
+        // What touches the thing, such as a full stop, stays against it.
+        let (touching, rest) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        let mut item = thing(name);
+        if !touching.is_empty() {
+            item = row().items_start().child(item).child(text(touching.to_string()).font(say()).color(ink));
+        }
+        out.push(item);
+        out.extend(pieces(rest, ink));
+    }
+    out
+}
+
+/// A row for the items of a sentence.
+fn flow() -> El {
+    row().w_full().flex_wrap().gap(6.0).items_start()
+}
+
 fn words(s: &App, k: &Kit, l: Light, n: Now, layer: &mut Vec<El>) -> El {
-    let tv_name = the_tv(s).map_or("the TV", |d| d.name.as_str());
     let head = match n {
-        Now::Looking => "Looking for your screens",
-        Now::NoTv => "Which screen is your TV?",
-        Now::TvGone => "The TV is not answering",
-        Now::Waiting => "Waiting for the TV",
-        Now::Playing => "Big Picture is on the TV",
-        Now::GameOnly => "Your game is on the TV",
-        Now::AlreadyOpen => "Big Picture is already open",
-        Now::Ready => "Ready for Big Picture",
-        Now::ByHand => "It moves only when you ask",
+        Now::Looking => t("Looking for your screens"),
+        Now::NoTv => t("Which screen is your TV?"),
+        Now::TvGone => t("The TV is not answering"),
+        Now::Waiting => t("Waiting for the TV"),
+        Now::Playing => t("Big Picture is on the TV"),
+        Now::GameOnly => t("Your game is on the TV"),
+        Now::AlreadyOpen => t("Big Picture is already open"),
+        Now::Ready => t("Ready for Big Picture"),
+        Now::ByHand => t("It moves only when you ask"),
     };
     let part = |t: &str| text(t.to_string()).font(say()).color(l.ink);
     let line = |t: &str| part(t).w_full().wrap();
     let c = col().key("status").w(864.0).items_start().gap(2.0).child(text(head).font(headline()).color(l.ink));
     let mut c = match n {
         Now::Looking => c,
-        Now::Playing if s.cfg.restore => c.child(line("Your screens and sound go back to where they were when you close it.")),
-        Now::Playing => c.child(line("Things stay this way when you close it.")),
-        Now::GameOnly if s.cfg.restore => c.child(line("Your screens and sound go back to where they were when you close it.")),
-        Now::GameOnly => c.child(line("Things stay this way when you close it.")),
+        Now::Playing if s.cfg.restore => c.child(line(t("Your screens and sound go back to where they were when you close it."))),
+        Now::Playing => c.child(line(t("Things stay this way when you close it."))),
+        Now::GameOnly if s.cfg.restore => c.child(line(t("Your screens and sound go back to where they were when you close it."))),
+        Now::GameOnly => c.child(line(t("Things stay this way when you close it."))),
         Now::Waiting => {
             let on = s.snap.big_picture.as_ref().and_then(|b| s.snap.screens.iter().find(|d| d.id == *b));
-            let on = on.map_or("another screen", |d| d.name.as_str());
-            c.child(line(&format!("Big Picture is on {on} for now, and moves by itself as soon as the TV answers.")))
+            let said = match on {
+                Some(d) => tf("Big Picture is on {screen} for now, and moves by itself as soon as the TV answers.", &[("screen", &d.name)]),
+                None => t("Big Picture is on another screen for now, and moves by itself as soon as the TV answers.").to_string(),
+            };
+            c.child(line(&said))
         }
-        Now::TvGone => c.child(line("Turn it on, or check the HDMI cable.")),
-        Now::AlreadyOpen => c.child(line(&format!("Move it to {tv_name} when you are ready."))),
-        Now::NoTv => c.child(row().gap(6.0).items_start().child(part("Big Picture will go to")).child(picture_word(s, k, l, layer))),
+        Now::TvGone => c.child(line(t("Turn it on, or check the HDMI cable."))),
+        Now::AlreadyOpen => {
+            let said = match the_tv(s) {
+                Some(d) => tf("Move it to {screen} when you are ready.", &[("screen", &d.name)]),
+                None => t("Move it to the TV when you are ready.").to_string(),
+            };
+            c.child(line(&said))
+        }
+        Now::NoTv => {
+            let items = sentence(t("Big Picture will go to {screen}"), l.ink, |_| picture_word(s, k, l, layer));
+            c.child(items.into_iter().fold(flow(), El::child))
+        }
         Now::Ready | Now::ByHand => {
-            let start = if n == Now::Ready { "When Big Picture opens, the picture goes to" } else { "Open it here, and the picture goes to" };
-            let join = if s.cfg.sound == Sound::Leave { "and the sound" } else { "and the sound to" };
-            let mut line = row()
-                .w_full()
-                .flex_wrap()
-                .gap(6.0)
-                .items_start()
-                .child(part(start))
-                .child(picture_word(s, k, l, layer))
-                .child(part(join))
-                .child(row().items_start().child(sound_word(s, k, l, layer)).child(part(".")));
+            // With the sound left alone, `{sound}` reads "stays where it is".
+            let template = match (n == Now::Ready, s.cfg.sound == Sound::Leave) {
+                (true, false) => t("When Big Picture opens, the picture goes to {screen} and the sound to {sound}."),
+                (true, true) => t("When Big Picture opens, the picture goes to {screen} and the sound {sound}."),
+                (false, false) => t("Open it here, and the picture goes to {screen} and the sound to {sound}."),
+                (false, true) => t("Open it here, and the picture goes to {screen} and the sound {sound}."),
+            };
+            let mut items = sentence(template, l.ink, |name| if name == "screen" { picture_word(s, k, l, layer) } else { sound_word(s, k, l, layer) });
             if s.cfg.restore {
-                line = line.child(part("When it closes, everything goes back."));
+                items.extend(pieces(t("When it closes, everything goes back."), l.ink));
             }
-            c.child(line)
+            c.child(items.into_iter().fold(flow(), El::child))
         }
     };
     // One more line when something is wrong. The missing TV is said above.
     let no_layout = matches!(s.snap.layout, Layout::Found(..) | Layout::NoAccount) && !s.snap.layout.ready();
-    if let Some(p) = s.snap.problem.as_ref().filter(|p| *p != TV_MISSING) {
+    if let Some(p) = s.snap.problem.as_ref().filter(|p| *p != t(TV_MISSING)) {
         c = c.child(text(p.clone()).key("problem").role("alert").w_full().wrap().max_lines(2).font(TextStyle::new(15.0, 600.0).lh(21.0)).color(l.warn));
     } else if no_layout {
         c = c.child(
             row()
                 .key("layout-alert")
                 .role("alert")
+                .flex_wrap()
                 .gap(6.0)
                 .items_start()
-                .child(part("The controller cannot run the desktop yet.").color(l.warn))
-                .child(underlined("layout-fix", "Add its buttons to Steam", l.warn).on_press(|a: &mut App| a.settings = true)),
+                .child(part(t("The controller cannot run the desktop yet.")).color(l.warn))
+                .child(underlined("layout-fix", t("Add its buttons to Steam"), l.warn).on_press(|a: &mut App| a.settings = true)),
         );
     }
     c
@@ -531,8 +579,8 @@ fn choose_tv(a: &mut App, id: &str) {
 }
 
 fn picture_word(s: &App, k: &Kit, l: Light, layer: &mut Vec<El>) -> El {
-    let value = the_tv(s).map_or("choose a screen", |d| d.name.as_str());
-    let mut m = word(s, l.ink, Underline::Usual, "picture-word", "Screen to use as the TV", value, *PICTURE);
+    let value = the_tv(s).map_or(t("choose a screen"), |d| d.name.as_str());
+    let mut m = word(s, l.ink, Underline::Usual, "picture-word", t("Screen to use as the TV"), value, *PICTURE);
     for d in &s.snap.screens {
         let id = d.id.clone();
         m = m.item(MenuItem::new(format!("{}, {}", d.name, size(d))).key(id.clone()).checked(d.id == s.cfg.tv).on_select(move |a: &mut App| {
@@ -551,11 +599,11 @@ fn sound_word(s: &App, k: &Kit, l: Light, layer: &mut Vec<El>) -> El {
         Sound::Leave => None,
     };
     let value = match chosen {
-        None => "stays where it is",
-        Some(o) if o.is_empty() => "choose an output",
+        None => t("stays where it is"),
+        Some(o) if o.is_empty() => t("choose an output"),
         Some(o) => short(o),
     };
-    let mut m = word(s, l.ink, Underline::Usual, "sound-word", "Where the sound goes", value, *SOUND);
+    let mut m = word(s, l.ink, Underline::Usual, "sound-word", t("Where the sound goes"), value, *SOUND);
     let tv_name = the_tv(s).map(|d| d.name.clone());
     for o in s.outputs() {
         let of_tv = o == c.tv_audio || (c.tv_audio.is_empty() && tv_name.as_ref().is_some_and(|n| o.starts_with(n)));
@@ -566,7 +614,7 @@ fn sound_word(s: &App, k: &Kit, l: Light, layer: &mut Vec<El>) -> El {
         }));
     }
     m.separator()
-        .item(MenuItem::new("Leave it where it is").key("leave").checked(c.sound == Sound::Leave).on_select(|a: &mut App| {
+        .item(MenuItem::new(t("Leave it where it is")).key("leave").checked(c.sound == Sound::Leave).on_select(|a: &mut App| {
             a.open_menu = None;
             a.change(|c| c.sound = Sound::Leave);
         }))
@@ -578,12 +626,12 @@ fn sound_word(s: &App, k: &Kit, l: Light, layer: &mut Vec<El>) -> El {
 fn buttons(s: &App, l: Light, n: Now) -> El {
     let action: Option<(&str, fn() -> Cmd)> = match n {
         Now::Looking | Now::NoTv => None,
-        Now::Playing => Some(("Close Big Picture", || Cmd::Close)),
-        Now::GameOnly => Some(("Put everything back now", || Cmd::End(End::Desk))),
-        Now::Waiting => Some(("Stay on this screen", || Cmd::StayHere)),
-        Now::AlreadyOpen => Some(("Move it to the TV", || Cmd::Start)),
-        Now::TvGone if s.snap.big_picture.is_some() => Some(("Look again", || Cmd::Start)),
-        _ => Some(("Open Big Picture", || Cmd::Start)),
+        Now::Playing => Some((t("Close Big Picture"), || Cmd::Close)),
+        Now::GameOnly => Some((t("Put everything back now"), || Cmd::End(End::Desk))),
+        Now::Waiting => Some((t("Stay on this screen"), || Cmd::StayHere)),
+        Now::AlreadyOpen => Some((t("Move it to the TV"), || Cmd::Start)),
+        Now::TvGone if s.snap.big_picture.is_some() => Some((t("Look again"), || Cmd::Start)),
+        _ => Some((t("Open Big Picture"), || Cmd::Start)),
     };
     let mut b = row().w(864.0).h(48.0).center_y().gap(8.0);
     if let Some((name, cmd)) = action {
@@ -593,9 +641,9 @@ fn buttons(s: &App, l: Light, n: Now) -> El {
     }
     let nav = |key, name| press(key, name, l.ink, 500.0).h(44.0).px(12.0).hover(l.ink.alpha(0.08));
     b.child(el().w(0.0).grow(1.0))
-        .child(nav("games-open", "Games").on_press(crate::games_page::show))
-        .child(nav("help-open", "Controller").on_press(|a: &mut App| a.help = true))
-        .child(nav("settings-open", "Settings").mr(-12.0).on_press(|a: &mut App| a.settings = true))
+        .child(nav("games-open", t("Games")).on_press(crate::games_page::show))
+        .child(nav("help-open", t("Controller")).on_press(|a: &mut App| a.help = true))
+        .child(nav("settings-open", t("Settings")).mr(-12.0).on_press(|a: &mut App| a.settings = true))
 }
 
 fn press(key: &str, name: &str, ink: Color, weight: f32) -> El {

@@ -11,7 +11,7 @@ You need Windows 10 or 11 (64-bit), Steam, a TV connected as a screen, and an Xb
 3. Double-click **Install.cmd**. The program is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 4. It installs the controller buttons in Steam. If Steam is closed, this happens by itself. If it is open, it asks first: answer `y`, and Steam closes and reopens, so close any game first.
 5. TV Mode opens. Check the sentence under the drawing: press the underlined words to choose the TV (yellow, the picture) and where the sound goes (red). In **Settings**, check both outputs under **Sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
-6. In **Settings**, turn on **Start with Windows** if you want it always ready. **Theme** there is light or dark; it follows Windows until you choose one.
+6. In **Settings**, turn on **Start with Windows** if you want it always ready. **Theme** there is light or dark; it follows Windows until you choose one. **Language** follows Windows too: English, Português (Brasil), Español, Français, Deutsch, Italiano, Polski, Türkçe, Русский, 日本語, 한국어 and 简体中文.
 
 It goes in the `TVMode` folder inside your user folder, with a shortcut on the desktop.
 
@@ -116,6 +116,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/sys.rs`: screens, sound, the Big Picture window, start with Windows
 - `src/keyboard.rs`: the floating controller keyboard
 - `src/room.rs`: the first screen, with the TV, the headset and their cables
+- `src/i18n.rs`, `lang/`: the languages. The English sentence is the key; `--lang de` looks at one
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window, its settings and help
 - `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
 - `src/games.rs`, `src/games_page.rs`: the installed games, the one running and its window, and the screen for each one's setup

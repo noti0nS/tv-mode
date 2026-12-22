@@ -4,6 +4,7 @@
 //! It never takes focus: text goes to whatever window was in front. Steam also turns the controller
 //! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
 use crate::config::KeyboardLook;
+use crate::i18n::t;
 use crate::overlay::{bitmap, pump, rect, rgba};
 use crate::{note, sys};
 use std::cell::RefCell;
@@ -20,7 +21,7 @@ use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, Se
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::XboxController::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Result, w};
+use windows::core::{HSTRING, Result, w};
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 static CLOSE: AtomicBool = AtomicBool::new(false);
@@ -65,13 +66,13 @@ pub fn toggle() {
     CLOSE.store(false, SeqCst);
     std::thread::spawn(|| {
         if sys::big_picture().is_some_and(|h| unsafe { GetForegroundWindow() } == h) {
-            note::show("Use Steam's keyboard in Big Picture".into());
+            note::show(t("Use Steam's keyboard in Big Picture").into());
         } else if let Some(pad) = read_pad() {
             if unsafe { run(pad) }.is_err() {
-                note::show("The keyboard could not open".into());
+                note::show(t("The keyboard could not open").into());
             }
         } else {
-            note::show("Turn on your controller first".into());
+            note::show(t("Turn on your controller first").into());
         }
         OPEN.store(false, SeqCst);
     });
@@ -574,6 +575,9 @@ struct View {
     key_font: IDWriteTextFormat,
     small: IDWriteTextFormat,
     small_left: IDWriteTextFormat,
+    /// What to do while it is being moved: more than one line when it has to.
+    message: IDWriteTextFormat,
+    write: IDWriteFactory,
     size: SIZE,
     origin: POINT,
     scale: f32,
@@ -662,7 +666,7 @@ impl View {
 
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let font = |size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT| -> Result<IDWriteTextFormat> {
-                let f = write.CreateTextFormat(w!("Segoe UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+                let f = write.CreateTextFormat(w!("Segoe UI"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from(crate::i18n::code()))?;
                 f.SetTextAlignment(align)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
@@ -671,7 +675,9 @@ impl View {
             let key_font = font(27.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let small = font(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let small_left = font(15.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            Ok(View { window, dc, bitmap, target, key_font, small, small_left, size, origin, scale, area, base, opacity: look.opacity })
+            let message = font(27.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            message.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            Ok(View { window, dc, bitmap, target, key_font, small, small_left, message, write, size, origin, scale, area, base, opacity: look.opacity })
         }
     }
 
@@ -747,6 +753,16 @@ impl View {
         }
     }
 
+    /// How wide one line of a hint is.
+    unsafe fn measure(&self, s: &str) -> Result<f32> {
+        unsafe {
+            let s: Vec<u16> = s.encode_utf16().collect();
+            let mut m = DWRITE_TEXT_METRICS::default();
+            self.write.CreateTextLayout(&s, &self.small_left, 10_000.0, 100.0)?.GetMetrics(&mut m)?;
+            Ok(m.widthIncludingTrailingWhitespace.ceil())
+        }
+    }
+
     unsafe fn draw(&mut self, s: &State) -> Result<()> {
         unsafe {
             let all = RECT { left: 0, top: 0, right: self.size.cx, bottom: self.size.cy };
@@ -785,33 +801,53 @@ impl View {
 
             if s.adjust {
                 let middle = rect(PAD, PAD, WIDTH - PAD * 2.0, 3.0 * (KEY_H + GAP) - GAP);
-                self.text("Left stick moves it. Right stick up or down changes its size.", &self.key_font, middle, rgba(INK, 1.0))?;
+                self.text(t("Left stick moves it. Right stick up or down changes its size."), &self.message, middle, rgba(INK, 1.0))?;
             }
             let typing = [
-                ("LT RT", "Type", false),
-                ("A", "Space", false),
-                ("X", "Delete", false),
-                ("Y", if s.shift == Shift::Lock { "Caps" } else { "Shift" }, shift),
-                ("LB", "Accents", s.layer == Layer::Accents),
+                ("LT RT", t("Type"), false),
+                ("A", t("Space"), false),
+                ("X", t("Delete"), false),
+                ("Y", if s.shift == Shift::Lock { t("Caps") } else { t("Shift") }, shift),
+                ("LB", t("Accents"), s.layer == Layer::Accents),
                 ("RB", "123", s.layer == Layer::Symbols),
-                ("\u{2630}", "Enter", false),
-                ("R3", "Move", false),
-                ("B", "Close", false),
+                ("\u{2630}", t("Enter"), false),
+                ("R3", t("Move"), false),
+                ("B", t("Close"), false),
             ];
-            let moving = [("LS", "Move", true), ("RS", "Size", true), ("A", "Done", false), ("B", "Done", false), ("R3", "Done", false)];
+            let moving = [("LS", t("Move"), true), ("RS", t("Size"), true), ("A", t("Done"), false), ("B", t("Done"), false), ("R3", t("Done"), false)];
             let hints: &[(&str, &str, bool)] = if s.adjust { &moving } else { &typing };
             let cell = (WIDTH - PAD * 2.0) / typing.len() as f32;
             let top = PAD + 3.0 * (KEY_H + GAP) + 24.0;
+            let wide = |button: &str| match button.chars().count() {
+                1 => 28.0,
+                2 => 36.0,
+                _ => 58.0,
+            };
+            let words = hints.iter().map(|h| self.measure(h.1)).collect::<Result<Vec<f32>>>()?;
+            // Each in its own equal place, unless a longer language needs them packed by their width.
+            let even = hints.iter().zip(&words).all(|(h, long)| 4.0 + wide(h.0) + 9.0 + long <= cell);
+            let pills: f32 = hints.iter().map(|h| wide(h.0) + 9.0).sum();
+            let room = WIDTH - PAD * 2.0 - pills - 8.0 * (hints.len() - 1) as f32;
+            let all_words: f32 = words.iter().sum();
+            // Still too long: smaller letters.
+            let shrink = if even { 1.0 } else { (room / all_words).min(1.0) };
+            let font = if shrink < 1.0 {
+                let f = self.write.CreateTextFormat(w!("Segoe UI"), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 15.0 * shrink, &HSTRING::from(crate::i18n::code()))?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f
+            } else {
+                self.small_left.clone()
+            };
+            let mut next = PAD;
             for (i, &(button, what, on)) in hints.iter().enumerate() {
-                let w = match button.chars().count() {
-                    1 => 28.0,
-                    2 => 36.0,
-                    _ => 58.0,
-                };
-                let pill = rect(PAD + i as f32 * cell + 4.0, top, w, 28.0);
+                let w = wide(button);
+                let left = if even { PAD + i as f32 * cell + 4.0 } else { next };
+                next = left + w + 9.0 + words[i] * shrink + 8.0;
+                let pill = rect(left, top, w, 28.0);
                 self.fill(pill, 14.0, if on { rgba(AMBER, 1.0) } else { rgba(0xffffff, 0.12) })?;
                 self.text(button, &self.small, pill, if on { rgba(DARK, 1.0) } else { rgba(INK, 1.0) })?;
-                self.text(what, &self.small_left, rect(pill.right + 9.0, top, cell, 28.0), if on { rgba(AMBER, 1.0) } else { rgba(0xa9a9b0, 1.0) })?;
+                self.text(what, &font, rect(pill.right + 9.0, top, cell.max(words[i] + 2.0), 28.0), if on { rgba(AMBER, 1.0) } else { rgba(0xa9a9b0, 1.0) })?;
             }
             self.target.EndDraw(None, None)?;
             self.opacity = look().opacity;

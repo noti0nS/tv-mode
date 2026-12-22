@@ -1,13 +1,14 @@
 //! Whether TV Mode's controller layout is in Steam, and putting it there with `Apply-SteamLayout.ps1`.
 //! Steam keeps one layout per kind of controller: Xbox 360 for most others in XInput mode, Xbox One
 //! for the Xbox One and Series controllers and the ones made under Xbox's licence.
+use crate::i18n::{t, tf};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::*;
 use windows::core::{PCWSTR, w};
 
-pub const KINDS: [(&str, &str); 2] = [("controller_xbox360", "Xbox 360"), ("controller_xboxone", "Xbox One and Series")];
+pub const KINDS: [(&str, &str); 2] = [("controller_xbox360", "Xbox 360"), ("controller_xboxone", crate::tn!("Xbox One and Series"))];
 /// Steam's numbers for the desktop layout and for the one used while the Xbox button is held.
 const DESKTOP: &str = "413080";
 const CHORDS: &str = "443510";
@@ -61,7 +62,7 @@ fn own_layouts(cfg: &Path) -> Vec<String> {
                 return None;
             }
             let prefs = std::fs::read_to_string(cfg.join(format!("preferences_{id}.vdf"))).unwrap_or_default();
-            Some(value(&prefs, "name").unwrap_or_else(|| format!("a controller ({id})")))
+            Some(value(&prefs, "name").unwrap_or_else(|| tf("a controller ({id})", &[("id", id)])))
         })
         .collect();
     names.sort();
@@ -153,7 +154,7 @@ fn script() -> Option<PathBuf> {
 
 /// Closes Steam, installs the layout and opens Steam again. Takes up to a minute or so.
 pub fn install() -> Result<(), String> {
-    let script = script().ok_or("Apply-SteamLayout.ps1 is missing beside TV Mode. Install TV Mode again.")?;
+    let script = script().ok_or(t("Apply-SteamLayout.ps1 is missing beside TV Mode. Install TV Mode again."))?;
     let quoted = script.display().to_string().replace('\'', "''");
     let command = format!("try {{ & '{quoted}' | Out-Null }} catch {{ [Console]::Out.Write($_.Exception.Message); exit 1 }}");
     const NO_WINDOW: u32 = 0x0800_0000;
@@ -163,12 +164,12 @@ pub fn install() -> Result<(), String> {
         .env_remove("PSModulePath")
         .creation_flags(NO_WINDOW)
         .output()
-        .map_err(|e| format!("Could not run the layout script: {e}"))?;
+        .map_err(|e| tf("Could not run the layout script: {error}", &[("error", &e.to_string())]))?;
     if out.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    Err(if said.is_empty() { "The layout could not be installed.".into() } else { said })
+    Err(if said.is_empty() { t("The layout could not be installed.").into() } else { said })
 }
 
 #[cfg(test)]

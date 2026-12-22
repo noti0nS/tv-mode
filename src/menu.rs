@@ -3,6 +3,7 @@
 //! takes the focus, so most games stop listening to the controller, and what Steam makes up from
 //! the buttons is kept out.
 use crate::engine::{Cmd, End, Place};
+use crate::i18n::{t, tf};
 use crate::overlay::*;
 use crate::{keyboard, sys};
 use std::sync::Mutex;
@@ -14,9 +15,9 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForeground
 use windows::core::Result;
 
 const ENDS: [(End, &str, &str); 3] = [
-    (End::Desk, "Back to the desk", "Big Picture closes. The screens and the sound go back."),
-    (End::Sleep, "Sleep", "The screens go back, then the PC sleeps. A game stays open."),
-    (End::TurnOff, "Turn off", "Everything closes and the PC shuts down."),
+    (End::Desk, crate::tn!("Back to the desk"), crate::tn!("Big Picture closes. The screens and the sound go back.")),
+    (End::Sleep, crate::tn!("Sleep"), crate::tn!("The screens go back, then the PC sleeps. A game stays open.")),
+    (End::TurnOff, crate::tn!("Turn off"), crate::tn!("Everything closes and the PC shuts down.")),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -262,7 +263,7 @@ fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
     c.text(&p.clock, rect(right - clock, top + 30.0, clock, 38.0), 30.0, 600, At::Right, INK)?;
     let mut side = right - clock - 28.0;
     if let Some(b) = p.battery {
-        let says = ["Controller almost empty", "Controller low", "Controller half full", "Controller full"][b.min(3) as usize];
+        let says = [t("Controller almost empty"), t("Controller low"), t("Controller half full"), t("Controller full")][b.min(3) as usize];
         let wide = c.measure(says, 19.0, 400)? + 2.0;
         side -= wide;
         c.text(says, rect(side, top + 30.0, wide, 38.0), 19.0, 400, At::Left, if b <= 1 { WARN } else { INK_2 })?;
@@ -287,42 +288,34 @@ fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
     };
     for (i, place) in p.places.iter().enumerate() {
         let (left, ink, soft) = card(i, 88.0, 64.0, at == (0, i))?;
-        c.text(place.name(), rect(left, top + 88.0, 190.0, 64.0), 24.0, 600, At::Left, ink)?;
+        let wide = c.measure(place.name(), 24.0, 600)? + 2.0;
+        c.text(place.name(), rect(left, top + 88.0, wide, 64.0), 24.0, 600, At::Left, ink)?;
         if i == p.here {
-            c.text("You are here", rect(left + 190.0, top + 88.0, WIDE - 48.0 - 190.0, 64.0), 18.0, 400, At::Right, soft)?;
+            c.text(t("You are here"), rect(left + wide + 12.0, top + 88.0, WIDE - 60.0 - wide, 64.0), 18.0, 400, At::Right, soft)?;
         }
     }
 
-    let done = c.measure("Done for today?", 24.0, 600)? + 2.0;
-    c.text("Done for today?", rect(x, top + 174.0, done, 34.0), 24.0, 600, At::Left, INK)?;
+    let done = c.measure(t("Done for today?"), 24.0, 600)? + 2.0;
+    c.text(t("Done for today?"), rect(x, top + 174.0, done, 34.0), 24.0, 600, At::Left, INK)?;
     if p.game.is_some() {
-        c.text("A game is still open. Save it first.", rect(x + done + 18.0, top + 176.0, 700.0, 34.0), 19.0, 400, At::Left, INK_2)?;
+        c.text(t("A game is still open. Save it first."), rect(x + done + 18.0, top + 176.0, 700.0, 34.0), 19.0, 400, At::Left, INK_2)?;
     }
     for (i, (_, name, more)) in ENDS.iter().enumerate() {
         let (left, ink, soft) = card(i, 220.0, 116.0, at == (1, i))?;
-        c.text(name, rect(left, top + 234.0, WIDE - 48.0, 34.0), 24.0, 600, At::Left, ink)?;
-        c.lines(more, rect(left, top + 272.0, WIDE - 44.0, 54.0), 18.0, 400, soft)?;
+        c.text(t(name), rect(left, top + 234.0, WIDE - 48.0, 34.0), 24.0, 600, At::Left, ink)?;
+        // A long one gets smaller letters, to stay inside its card.
+        let more = t(more);
+        let size = if c.measure(more, 18.0, 400)? > (WIDE - 44.0) * 1.8 { 15.5 } else { 18.0 };
+        c.lines(more, rect(left, top + 272.0, WIDE - 44.0, 60.0), size, 400, soft)?;
     }
 
     let y = top + 362.0;
-    let mut from = x;
-    let mut key = |name: &str, paint: u32, ink: u32, says: &str, most: f32| -> Result<()> {
-        c.key(name, rect(from, y, 40.0, 40.0), paint, ink, 18.0)?;
-        let wide = (c.measure(says, 20.0, 400)? + 2.0).min(most);
-        c.text(says, rect(from + 52.0, y, wide, 40.0), 20.0, 400, At::Left, INK)?;
-        from += 52.0 + wide + 32.0;
-        Ok(())
-    };
-    key("A", SKIRTING, INK, "Choose", 90.0)?;
-    key("B", SKIRTING, INK, "Close", 90.0)?;
-    if p.sounds > 1 {
-        key("X", SOUND, ON_SOUND, &format!("Sound: {}", p.sound), 370.0)?;
-    }
+    // The volume first: the name of the sound gets the room that is left.
+    let mut end = right;
     if let Some(v) = p.volume {
-        let says = format!("Volume {v}%");
-        let wide = c.measure(&says, 20.0, 400)? + 2.0;
         const KEY: f32 = 52.0;
         const BAR: f32 = 150.0;
+        let says = |v: u8| tf("Volume {n}%", &[("n", &v.to_string())]);
         let bar = right - KEY - 14.0 - BAR;
         c.key("RB", rect(right - KEY, y, KEY, 40.0), SKIRTING, INK, 18.0)?;
         c.fill(rect(bar, y + 15.0, BAR, 10.0), 5.0, EDGE, 1.0)?;
@@ -330,10 +323,24 @@ fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
             let part = (BAR * f32::from(v.min(100)) / 100.0).max(10.0);
             c.fill(rect(bar, y + 15.0, part, 10.0), 5.0, INK, 1.0)?;
         }
-        // Room for "100%", so LB does not move with the number.
-        let room = c.measure("Volume 100%", 20.0, 400)? + 2.0;
-        c.text(&says, rect(bar - 16.0 - wide, y, wide, 40.0), 20.0, 400, At::Left, INK)?;
-        c.key("LB", rect(bar - 16.0 - room - 12.0 - KEY, y, KEY, 40.0), SKIRTING, INK, 18.0)?;
+        // Room for 100%, so LB does not move with the number.
+        let room = c.measure(&says(100), 20.0, 400)? + 2.0;
+        c.text(&says(v), rect(bar - 16.0 - room, y, room, 40.0), 20.0, 400, At::Right, INK)?;
+        end = bar - 16.0 - room - 12.0 - KEY;
+        c.key("LB", rect(end, y, KEY, 40.0), SKIRTING, INK, 18.0)?;
+    }
+    let mut from = x;
+    let mut key = |name: &str, paint: u32, ink: u32, says: &str| -> Result<()> {
+        c.key(name, rect(from, y, 40.0, 40.0), paint, ink, 18.0)?;
+        let wide = (c.measure(says, 20.0, 400)? + 2.0).min(end - from - 52.0 - 24.0);
+        c.text(says, rect(from + 52.0, y, wide, 40.0), 20.0, 400, At::Left, INK)?;
+        from += 52.0 + wide + 32.0;
+        Ok(())
+    };
+    key("A", SKIRTING, INK, t("Choose"))?;
+    key("B", SKIRTING, INK, t("Close"))?;
+    if p.sounds > 1 {
+        key("X", SOUND, ON_SOUND, &tf("Sound: {name}", &[("name", &p.sound)]))?;
     }
     Ok(())
 }

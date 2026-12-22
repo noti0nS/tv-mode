@@ -1,5 +1,6 @@
 //! The screens for your own shortcuts: the list of buttons, and choosing what one does.
 use crate::engine::Cmd;
+use crate::i18n::{t, tf};
 use crate::shortcuts::{self, Action, BUTTONS, Button, Shortcut, TASKS, Task};
 use crate::theme::*;
 use crate::ui::App;
@@ -32,7 +33,7 @@ impl Page {
     }
 }
 
-const KINDS: [&str; 4] = ["Program", "Action", "Keys", "File or link"];
+const KINDS: [&str; 4] = [crate::tn!("Program"), crate::tn!("Action"), crate::tn!("Keys"), crate::tn!("File or link")];
 /// Enough to scan; typing finds the rest.
 const SHOWN: usize = 40;
 
@@ -107,7 +108,7 @@ fn header(k: &Kit, title: String, note: &str, back: &str, on_back: fn(&mut App))
         .gap(24.0)
         .center_y()
         .child(
-            col().w(0.0).grow(1.0).gap(4.0).child(text(title).font(headline()).color(*INK)).child(text(note).font(body()).color(*INK_2)),
+            col().w(0.0).grow(1.0).gap(4.0).child(text(title).font(headline()).color(*INK)).child(text(note).w_full().wrap().font(body()).color(*INK_2)),
         )
         .child(button(back, ButtonVariant::Contrast).on_press(on_back).build(k).key("shortcut-back"))
 }
@@ -131,18 +132,19 @@ fn list(s: &App, k: &Kit) -> El {
             p = p.child(el().w_full().h(1.0).fill(line()));
         }
         let set = s.cfg.shortcuts.iter().find(|s| s.button == b);
-        let what = set.map_or("Nothing yet", |s| s.name.as_str());
+        // An action is kept under its English name, so it follows the language.
+        let what = set.map_or(t("Nothing yet"), |s| s.shown());
         let mut buttons = row().gap(8.0).center_y();
         if set.is_some() {
             buttons = buttons
-                .child(Press::new("Try").variant(ButtonVariant::Ghost).control_size(ControlSize::Large).help(format!("Try Xbox + {name}")).on_press(move |a: &mut App| a.tell(Cmd::Run(b))).build(k).key(format!("try-{name}")))
-                .child(Press::new("Remove").variant(ButtonVariant::Ghost).control_size(ControlSize::Large).help(format!("Remove Xbox + {name}")).on_press(move |a: &mut App| a.change(|c| c.shortcuts.retain(|s| s.button != b))).build(k).key(format!("remove-{name}")));
+                .child(Press::new(t("Try")).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).help(tf("Try Xbox + {name}", &[("name", t(name))])).on_press(move |a: &mut App| a.tell(Cmd::Run(b))).build(k).key(format!("try-{name}")))
+                .child(Press::new(t("Remove")).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).help(tf("Remove Xbox + {name}", &[("name", t(name))])).on_press(move |a: &mut App| a.change(|c| c.shortcuts.retain(|s| s.button != b))).build(k).key(format!("remove-{name}")));
         }
         buttons = buttons.child(
-            Press::new(if set.is_some() { "Change" } else { "Choose" })
+            Press::new(if set.is_some() { t("Change") } else { t("Choose") })
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Large)
-                .help(format!("Choose what Xbox + {name} does"))
+                .help(tf("Choose what Xbox + {name} does", &[("name", t(name))]))
                 .on_press(move |a: &mut App| choose(a, b))
                 .build(k)
                 .key(format!("choose-{name}")),
@@ -155,7 +157,7 @@ fn list(s: &App, k: &Kit) -> El {
                 .py(10.0)
                 .gap(16.0)
                 .center_y()
-                .child(row().w(190.0).child(pill(format!("Xbox + {name}"))))
+                .child(row().min_w(190.0).child(pill(format!("Xbox + {}", t(name)))))
                 .child(text(what).w(0.0).grow(1.0).font(label()).color(if set.is_some() { *INK } else { *INK_3 }).max_lines(1))
                 .child(buttons),
         );
@@ -165,30 +167,30 @@ fn list(s: &App, k: &Kit) -> El {
         .w_full()
         .pt(24.0)
         .gap(28.0)
-        .child(header(k, "Your shortcuts".into(), "Hold the Xbox button, then press the other one. Works on the desktop and in Big Picture.", "Back", |a| a.shortcuts.open = false))
+        .child(header(k, t("Your shortcuts").into(), t("Hold the Xbox button, then press the other one. Works on the desktop and in Big Picture."), t("Back"), |a| a.shortcuts.open = false))
         .child(p)
 }
 
 fn choosing(s: &App, k: &Kit, b: Button) -> El {
     let p = &s.shortcuts;
-    let kinds = SegmentedControl::new(&KINDS, Some(p.kind))
-        .label("What to do")
+    let kinds = SegmentedControl::new(&KINDS.map(t), Some(p.kind))
+        .label(t("What to do"))
         .fit()
         .on_pick(|a: &mut App, i, _| (a.shortcuts.kind, a.shortcuts.refused) = (i, false))
         .build(k);
     let content = match p.kind {
         0 => programs(s, k),
         1 => tasks(s),
-        2 => typed(s, k, &p.keys, "Ctrl+Shift+S", |a| &mut a.shortcuts.keys, save_keys, "Ctrl, Alt, Shift and Win, then one more key. Enter, Esc, Tab, PrtSc and F1 to F24 also work.", "These keys are not valid. Try something like Ctrl+Shift+S."),
-        _ => typed(s, k, &p.file, "A file, a folder or a link", |a| &mut a.shortcuts.file, save_file, "A link can be a site, or a Steam game such as steam://rungameid/620.", "That file was not found, and it is not a link either.")
-            .child(row().child(button("Find a file", ButtonVariant::Outline).on_press(browse).build(k).key("shortcut-browse"))),
+        2 => typed(s, k, &p.keys, "Ctrl+Shift+S", |a| &mut a.shortcuts.keys, save_keys, crate::tn!("Ctrl, Alt, Shift and Win, then one more key. Enter, Esc, Tab, PrtSc and F1 to F24 also work."), crate::tn!("These keys are not valid. Try something like Ctrl+Shift+S.")),
+        _ => typed(s, k, &p.file, crate::tn!("A file, a folder or a link"), |a| &mut a.shortcuts.file, save_file, crate::tn!("A link can be a site, or a Steam game such as steam://rungameid/620."), crate::tn!("That file was not found, and it is not a link either."))
+            .child(row().child(button(t("Find a file"), ButtonVariant::Outline).on_press(browse).build(k).key("shortcut-browse"))),
     };
     col()
         .key("shortcut-choosing")
         .w_full()
         .pt(24.0)
         .gap(24.0)
-        .child(header(k, format!("Xbox + {}", b.label()), "Choose what it does.", "Cancel", |a| a.shortcuts.choosing = None))
+        .child(header(k, format!("Xbox + {}", b.label()), t("Choose what it does."), t("Cancel"), |a| a.shortcuts.choosing = None))
         .child(row().child(kinds))
         .child(content)
 }
@@ -197,12 +199,13 @@ fn choosing(s: &App, k: &Kit, b: Button) -> El {
 fn options(rows: Vec<(String, bool, Action)>) -> El {
     let mut p = panel().px(8.0).py(8.0);
     for (i, (name, now, action)) in rows.into_iter().enumerate() {
-        let title = name.clone();
+        // An action is saved under its English name and shown in the language being spoken.
+        let title = if matches!(action, Action::Do(_)) { t(&name).to_string() } else { name.clone() };
         p = p.child(
             row()
                 .key(format!("option-{i}-{name}"))
                 .role("button")
-                .label(name.clone())
+                .label(title.clone())
                 .focusable(true)
                 .hit()
                 .w_full()
@@ -213,7 +216,7 @@ fn options(rows: Vec<(String, bool, Action)>) -> El {
                 .hover(INK.alpha(0.06))
                 .on_press(move |a: &mut App| save(a, name.clone(), action.clone()))
                 .child(text(title).w(0.0).grow(1.0).font(label()).color(*INK).max_lines(1))
-                .child(text(if now { "In use" } else { "" }).font(small()).color(*INK_2)),
+                .child(text(if now { t("In use") } else { "" }).font(small()).color(*INK_2)),
         );
     }
     p
@@ -230,8 +233,8 @@ fn tasks(s: &App) -> El {
 fn programs(s: &App, k: &Kit) -> El {
     let p = &s.shortcuts;
     let search = TextInput::new(&p.search)
-        .placeholder("Search your programs")
-        .label("Search your programs")
+        .placeholder(t("Search your programs"))
+        .label(t("Search your programs"))
         .large()
         .height(40.0)
         .text_style(body())
@@ -241,12 +244,12 @@ fn programs(s: &App, k: &Kit) -> El {
     let search = search.build(k).key("program-search");
     let mut c = col().w_full().gap(14.0).child(search);
     let Some(all) = &p.programs else {
-        return c.child(text("Reading your programs").font(body()).color(*INK_3));
+        return c.child(text(t("Reading your programs")).font(body()).color(*INK_3));
     };
     let find = p.search.text.trim().to_lowercase();
     let found: Vec<_> = all.iter().filter(|(n, _)| n.to_lowercase().contains(&find)).collect();
     if found.is_empty() {
-        return c.child(text("No program has that name. File or link can find it on your disk.").font(body()).color(*INK_2));
+        return c.child(text(t("No program has that name. File or link can find it on your disk.")).w_full().wrap().font(body()).color(*INK_2));
     }
     let more = found.len().saturating_sub(SHOWN);
     c = c.child(options(
@@ -260,7 +263,7 @@ fn programs(s: &App, k: &Kit) -> El {
             .collect(),
     ));
     if more > 0 {
-        c = c.child(text(format!("{more} more. Type part of the name to find them.")).font(small()).color(*INK_3));
+        c = c.child(text(tf("{count} more. Type part of the name to find them.", &[("count", &more.to_string())])).font(small()).color(*INK_3));
     }
     c
 }
@@ -269,8 +272,8 @@ fn programs(s: &App, k: &Kit) -> El {
 fn typed(s: &App, k: &Kit, edit: &TextEdit, example: &str, field: fn(&mut App) -> &mut TextEdit, done: fn(&mut App), help: &str, wrong: &str) -> El {
     let refused = s.shortcuts.refused;
     let input = TextInput::new(edit)
-        .placeholder(example)
-        .label(example)
+        .placeholder(t(example))
+        .label(t(example))
         .large()
         .height(40.0)
         .text_style(body())
@@ -284,8 +287,8 @@ fn typed(s: &App, k: &Kit, edit: &TextEdit, example: &str, field: fn(&mut App) -
     col()
         .w_full()
         .gap(12.0)
-        .child(row().w_full().gap(10.0).center_y().child(col().w(0.0).grow(1.0).child(input)).child(button("Save", ButtonVariant::Contrast).on_press(done).build(k).key("typed-save")))
-        .child(text(if refused { wrong } else { help }).font(small()).color(if refused { *WARN } else { *INK_2 }))
+        .child(row().w_full().gap(10.0).center_y().child(col().w(0.0).grow(1.0).child(input)).child(button(t("Save"), ButtonVariant::Contrast).on_press(done).build(k).key("typed-save")))
+        .child(text(t(if refused { wrong } else { help })).w_full().wrap().font(small()).color(if refused { *WARN } else { *INK_2 }))
 }
 
 // ---------- Example states, for snapshots ----------

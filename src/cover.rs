@@ -124,8 +124,11 @@ fn draw(c: &Canvas, p: &Content, t: f32) -> Result<()> {
         c.fill(rect(x + 664.0, high - 24.0, 34.0, 48.0), 6.0, CASING, 1.0)?;
         c.fill(rect(x + 698.0, high - 14.0, 16.0, 28.0), 0.0, INK_2, 1.0)?;
     }
-    c.text("Opening", rect(x + 72.0, y + 72.0, 480.0, 70.0), 64.0, 600, At::Left, INK)?;
-    c.text("Big Picture", rect(x + 72.0, y + 142.0, 480.0, 70.0), 64.0, 600, At::Left, INK)?;
+    // The translation chooses where its two lines break.
+    for (i, line) in crate::i18n::t("Opening\nBig Picture").lines().enumerate() {
+        let size = 64.0 * 480.0 / c.measure(line, 64.0, 600)?.max(480.0);
+        c.text(line, rect(x + 72.0, y + 72.0 + i as f32 * 70.0, 480.0, 70.0), size, 600, At::Left, INK)?;
+    }
     for (y, (name, more)) in [(y + 188.0, &p.picture), (y + 356.0, &p.sound)] {
         // A long name gets smaller letters before it is cut.
         let size = (36.0 * 478.0 / c.measure(name, 36.0, 600)?.max(478.0)).max(26.0);
@@ -133,7 +136,9 @@ fn draw(c: &Canvas, p: &Content, t: f32) -> Result<()> {
         c.text(more, rect(x + 744.0, y + 46.0, 480.0, 32.0), 23.0, 400, At::Left, INK_2)?;
     }
     c.key("B", rect(x + 1088.0, y + 624.0, 40.0, 40.0), SKIRTING, INK, 18.0)?;
-    c.text("Cancel", rect(x + 1142.0, y + 624.0, 90.0, 40.0), 22.0, 400, At::Left, INK)
+    let cancel = crate::i18n::t("Cancel");
+    let wide = (c.measure(cancel, 22.0, 400)? + 2.0).max(90.0);
+    c.text(cancel, rect(x + 1142.0, y + 624.0, wide, 40.0), 22.0, 400, At::Left, INK)
 }
 
 pub fn picture(p: &Content, path: &str) -> Result<()> {

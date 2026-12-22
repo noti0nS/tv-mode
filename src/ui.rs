@@ -1,5 +1,6 @@
 use crate::config::{Config, Ending, KeyboardLook, Sofa, Theme};
 use crate::engine::{Cmd, Snapshot, short};
+use crate::i18n::{LANGUAGES, SYSTEM, t, tf};
 use crate::room;
 use crate::steam::{self, Layout, Part};
 use crate::sys::Screen;
@@ -70,6 +71,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Theme::Light => false,
         Theme::Dark => true,
     });
+    crate::i18n::choose(&s.cfg.language);
     let k = &kit();
     let mut layer = Vec::new();
     let home = !(s.help || s.shortcuts.open || s.settings || s.games.open);
@@ -123,37 +125,38 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 // ---------- Settings ----------
 
 fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    let shortcuts = if s.snap.shortcuts_taken { "Another program is using one of these shortcuts: Ctrl Alt F5, F6, F7 or F8.".into() } else { shortcut_note(s) };
-    let opens = group("When Big Picture opens")
-        .child(setting("Move it to the TV by itself", "Off, it moves only when you ask.", toggle(s.cfg.watch, "Move it to the TV by itself", |a| a.change(|c| c.watch = !c.watch))))
-        .child(setting("Make the TV the main screen", "Games usually open on the main screen.", toggle(s.cfg.make_main, "Make the TV the main screen", |a| a.change(|c| c.make_main = !c.make_main))))
-        .child(setting("Put everything back when it closes", "The screens and the sound.", toggle(s.cfg.restore, "Put everything back when it closes", |a| a.change(|c| c.restore = !c.restore))))
+    let shortcuts = if s.snap.shortcuts_taken { t("Another program is using one of these shortcuts: Ctrl Alt F5, F6, F7 or F8.").into() } else { shortcut_note(s) };
+    let opens = group(t("When Big Picture opens"))
+        .child(setting(t("Move it to the TV by itself"), t("Off, it moves only when you ask."), toggle(s.cfg.watch, t("Move it to the TV by itself"), |a| a.change(|c| c.watch = !c.watch))))
+        .child(setting(t("Make the TV the main screen"), t("Games usually open on the main screen."), toggle(s.cfg.make_main, t("Make the TV the main screen"), |a| a.change(|c| c.make_main = !c.make_main))))
+        .child(setting(t("Put everything back when it closes"), t("The screens and the sound."), toggle(s.cfg.restore, t("Put everything back when it closes"), |a| a.change(|c| c.restore = !c.restore))))
         .child(setting(
-            "On the sofa",
-            "The Xbox button, a TV that is off, games, and what happens by itself.",
-            Button::new("Set up").variant(ButtonVariant::Outline).control_size(ControlSize::Large).help("Set up what happens on the sofa").on_press(|a: &mut App| a.sofa = true).build(k).key("sofa-open"),
+            t("On the sofa"),
+            t("The Xbox button, a TV that is off, games, and what happens by itself."),
+            Button::new(t("Set up")).variant(ButtonVariant::Outline).control_size(ControlSize::Large).help(t("Set up what happens on the sofa")).on_press(|a: &mut App| a.sofa = true).build(k).key("sofa-open"),
         ));
-    let sound = group("Sound")
-        .child(setting("TV", "", output(s, k, layer, "tv-output", "TV sound", &s.cfg.tv_audio, |c, v| c.tv_audio = v)))
-        .child(setting("Headset", "", output(s, k, layer, "headset-output", "Headset sound", &s.cfg.headset_audio, |c, v| c.headset_audio = v)));
-    let theme = SegmentedControl::new(&["System", "Light", "Dark"], Theme::ALL.iter().position(|t| *t == s.cfg.theme))
-        .label("Theme")
+    let sound = group(t("Sound"))
+        .child(setting(t("TV"), "", output(s, k, layer, "tv-output", t("TV sound"), &s.cfg.tv_audio, |c, v| c.tv_audio = v)))
+        .child(setting(t("Headset"), "", output(s, k, layer, "headset-output", t("Headset sound"), &s.cfg.headset_audio, |c, v| c.headset_audio = v)));
+    let theme = SegmentedControl::new(&[t("System"), t("Light"), t("Dark")], Theme::ALL.iter().position(|t| *t == s.cfg.theme))
+        .label(t("Theme"))
         .fit()
         .on_pick(|a: &mut App, i, _| a.change(|c| c.theme = Theme::ALL[i]))
         .build(k)
         .key("theme");
     let app = group("TV Mode")
-        .child(setting("Theme", "System follows Windows.", theme))
-        .child(setting("Start with Windows", "Opens quietly beside the clock.", toggle(s.snap.starts_with_windows, "Start with Windows", |a| {
+        .child(setting(t("Language"), "", language(s, k, layer)))
+        .child(setting(t("Theme"), t("System follows Windows."), theme))
+        .child(setting(t("Start with Windows"), t("Opens quietly beside the clock."), toggle(s.snap.starts_with_windows, t("Start with Windows"), |a| {
             let on = !a.snap.starts_with_windows;
             a.snap.starts_with_windows = on;
             a.tell(Cmd::StartWithWindows(on));
         })))
-        .child(setting("Update by itself", "While Big Picture is closed. TV Mode closes for a moment and opens again.", toggle(s.cfg.auto_update, "Update by itself", |a| a.change(|c| c.auto_update = !c.auto_update))))
+        .child(setting(t("Update by itself"), t("While Big Picture is closed. TV Mode closes for a moment and opens again."), toggle(s.cfg.auto_update, t("Update by itself"), |a| a.change(|c| c.auto_update = !c.auto_update))))
         .child(update_setting(s, k));
-    let controller = group("Controller")
+    let controller = group(t("Controller"))
         .child(layout_setting(s, k))
-        .child(setting("Your shortcuts", &shortcuts, Button::new("Set up").variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(crate::shortcut_page::show).build(k).key("shortcuts-open")))
+        .child(setting(t("Your shortcuts"), &shortcuts, Button::new(t("Set up")).variant(ButtonVariant::Outline).control_size(ControlSize::Large).on_press(crate::shortcut_page::show).build(k).key("shortcuts-open")))
         .child(keyboard_setting(s, k));
     let half = || col().w(0.0).grow(1.0).gap(24.0);
     col()
@@ -162,8 +165,8 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .pt(12.0)
         .gap(20.0)
         .child(
-            row().w_full().center_y().justify_between().child(text("Settings").font(headline()).color(*INK)).child(
-                Button::new("Back").variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.settings = false).build(k).key("settings-back"),
+            row().w_full().center_y().justify_between().child(text(t("Settings")).font(headline()).color(*INK)).child(
+                Button::new(t("Back")).variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.settings = false).build(k).key("settings-back"),
             ),
         )
         .child(row().w_full().gap(56.0).items_start().child(half().child(opens).child(app)).child(half().child(sound).child(controller)))
@@ -178,25 +181,25 @@ fn sofa(s: &App, k: &Kit) -> El {
             *v = !*v;
         })))
     };
-    let starting = group("Starting")
-        .child(line("Hold Xbox to start", "With Big Picture closed, hold it for a second.", c.hold_start, |c| &mut c.hold_start))
-        .child(line("Wait for the TV", "Big Picture moves when the TV answers, for up to 2 minutes.", c.wait_tv, |c| &mut c.wait_tv))
-        .child(line("Cover the screens while they change", "Shows what is opening, and hides the blinking.", c.cover, |c| &mut c.cover));
+    let starting = group(t("Starting"))
+        .child(line(t("Hold Xbox to start"), t("With Big Picture closed, hold it for a second."), c.hold_start, |c| &mut c.hold_start))
+        .child(line(t("Wait for the TV"), t("Big Picture moves when the TV answers, for up to 2 minutes."), c.wait_tv, |c| &mut c.wait_tv))
+        .child(line(t("Cover the screens while they change"), t("Shows what is opening, and hides the blinking."), c.cover, |c| &mut c.cover));
     let own_b = s.cfg.shortcuts.iter().find(|s| s.button == crate::shortcuts::Button::B);
     let note = match (own_b, c.ending) {
-        (Some(b), _) => format!("Xbox + B is your own shortcut, {}. Remove it to have the menu there.", b.name),
-        (_, Ending::Ask) => "A menu on the TV: where to go, the sound and how to end. A tap is enough.".into(),
-        (_, Ending::Desk) => "Closes Big Picture, and puts the screens and the sound back.".into(),
-        (_, Ending::Sleep) => "Puts everything back, then the PC sleeps.".into(),
-        (_, Ending::Off) => "Does nothing.".into(),
+        (Some(b), _) => tf("Xbox + B is your own shortcut, {name}. Remove it to have the menu there.", &[("name", b.shown())]),
+        (_, Ending::Ask) => t("A menu on the TV: where to go, the sound and how to end. A tap is enough.").into(),
+        (_, Ending::Desk) => t("Closes Big Picture, and puts the screens and the sound back.").into(),
+        (_, Ending::Sleep) => t("Puts everything back, then the PC sleeps.").into(),
+        (_, Ending::Off) => t("Does nothing.").into(),
     };
-    let ways = SegmentedControl::new(&["Menu", "Desk", "Sleep", "Off"], Ending::ALL.iter().position(|e| *e == c.ending))
+    let ways = SegmentedControl::new(&[t("The menu"), t("Desk"), t("Sleep"), t("Off")], Ending::ALL.iter().position(|e| *e == c.ending))
         .label("Xbox + B")
         .fit()
         .on_pick(|a: &mut App, i, _| a.change(|c| c.sofa.ending = Ending::ALL[i]))
         .build(k)
         .key("ending");
-    let ending = group("Menu").child(
+    let ending = group(t("The menu")).child(
         col()
             .w_full()
             .py(8.0)
@@ -210,12 +213,12 @@ fn sofa(s: &App, k: &Kit) -> El {
             )
             .child(row().child(ways)),
     );
-    let playing = group("While you play")
-        .child(line("Bring games to the TV", "When one opens on another screen, or behind Big Picture.", c.bring_games, |c| &mut c.bring_games))
-        .child(line("Come back if the TV blinks", "When it reconnects, Big Picture and the game go back to it.", c.come_back, |c| &mut c.come_back))
-        .child(line("Sound follows the headset", "Turn it on and the sound goes there. Turn it off and it goes to the TV.", c.follow_headset, |c| &mut c.follow_headset))
-        .child(line("Controller battery", "A notice on the TV when it is low.", c.battery, |c| &mut c.battery))
-        .child(line("Say what went wrong on the TV", "Not only in this window.", c.say_problems, |c| &mut c.say_problems));
+    let playing = group(t("While you play"))
+        .child(line(t("Bring games to the TV"), t("When one opens on another screen, or behind Big Picture."), c.bring_games, |c| &mut c.bring_games))
+        .child(line(t("Come back if the TV blinks"), t("When it reconnects, Big Picture and the game go back to it."), c.come_back, |c| &mut c.come_back))
+        .child(line(t("Sound follows the headset"), t("Turn it on and the sound goes there. Turn it off and it goes to the TV."), c.follow_headset, |c| &mut c.follow_headset))
+        .child(line(t("Controller battery"), t("A notice on the TV when it is low."), c.battery, |c| &mut c.battery))
+        .child(line(t("Say what went wrong on the TV"), t("Not only in this window."), c.say_problems, |c| &mut c.say_problems));
     let half = || col().w(0.0).grow(1.0).gap(24.0);
     col()
         .key("sofa")
@@ -232,10 +235,10 @@ fn sofa(s: &App, k: &Kit) -> El {
                         .w(0.0)
                         .grow(1.0)
                         .gap(4.0)
-                        .child(text("On the sofa").font(headline()).color(*INK))
-                        .child(text("What TV Mode does by itself, so you can leave the mouse at the desk.").font(body()).color(*INK_2)),
+                        .child(text(t("On the sofa")).font(headline()).color(*INK))
+                        .child(text(t("What TV Mode does by itself, so you can leave the mouse at the desk.")).w_full().wrap().font(body()).color(*INK_2)),
                 )
-                .child(Button::new("Back").variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.sofa = false).build(k).key("sofa-back")),
+                .child(Button::new(t("Back")).variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.sofa = false).build(k).key("sofa-back")),
         )
         .child(row().w_full().gap(56.0).items_start().child(half().child(starting).child(ending)).child(half().child(playing)))
 }
@@ -251,50 +254,58 @@ fn layout_setting(s: &App, k: &Kit) -> El {
     let install = |label: &str| button(label, "layout-install", ButtonVariant::Outline, |a| a.layout_step = LayoutStep::Confirm);
     let kinds = |want: Part| -> Vec<&str> {
         match &s.snap.layout {
-            Layout::Found(p, _) => steam::KINDS.iter().zip(p).filter(|(_, p)| **p == want).map(|(k, _)| k.1).collect(),
+            Layout::Found(p, _) => steam::KINDS.iter().zip(p).filter(|(_, p)| **p == want).map(|(k, _)| t(k.1)).collect(),
             _ => Vec::new(),
         }
     };
     let (missing, old) = (kinds(Part::Missing), kinds(Part::Old));
     let (note, warn, control) = match (&s.layout_step, &s.snap.layout) {
-        (LayoutStep::Busy, _) => ("Installing. Steam closes and opens again.".to_string(), false, el()),
+        (LayoutStep::Busy, _) => (t("Installing. Steam closes and opens again.").to_string(), false, el()),
         (LayoutStep::Confirm, _) => (
-            "Steam will close and open again, and a game in it has to be closed first. Your current layout is backed up.".to_string(),
+            t("Steam will close and open again, and a game in it has to be closed first. Your current layout is backed up.").to_string(),
             true,
             row()
+                .flex_wrap()
                 .gap(10.0)
-                .child(button("Cancel", "layout-cancel", ButtonVariant::Outline, |a| a.layout_step = LayoutStep::Idle))
-                .child(button("Close Steam and install", "layout-confirm", ButtonVariant::Contrast, install_layout)),
+                .child(button(t("Cancel"), "layout-cancel", ButtonVariant::Outline, |a| a.layout_step = LayoutStep::Idle))
+                .child(button(t("Close Steam and install"), "layout-confirm", ButtonVariant::Contrast, install_layout)),
         ),
-        (LayoutStep::Failed(why), _) => (why.clone(), true, install("Try again")),
-        (_, Layout::Unknown) => ("Checking Steam.".to_string(), false, el()),
-        (_, Layout::NoSteam) => ("Steam was not found on this PC.".to_string(), true, el()),
-        (_, Layout::NoAccount) => ("Sign in to Steam once, then install it here.".to_string(), true, el()),
+        (LayoutStep::Failed(why), _) => (why.clone(), true, install(t("Try again"))),
+        (_, Layout::Unknown) => (t("Checking Steam.").to_string(), false, el()),
+        (_, Layout::NoSteam) => (t("Steam was not found on this PC.").to_string(), true, el()),
+        (_, Layout::NoAccount) => (t("Sign in to Steam once, then install it here.").to_string(), true, el()),
         (_, Layout::Found(_, own)) if !own.is_empty() && missing.is_empty() => (
-            format!("{} has a layout of its own in Steam, used in place of TV Mode's, so Xbox + A does something else.", own.join(" and ")),
+            tf("{name} has a layout of its own in Steam, used in place of TV Mode's, so Xbox + A does something else.", &[("name", &listed(&own.iter().map(String::as_str).collect::<Vec<_>>()))]),
             true,
-            install("Install"),
+            install(t("Install")),
         ),
-        (_, l) if l.ready() => ("Installed for Xbox 360, Xbox One and Series controllers.".to_string(), false, ready_mark()),
+        (_, l) if l.ready() => (t("Installed for Xbox 360, Xbox One and Series controllers.").to_string(), false, ready_mark()),
         _ if !missing.is_empty() => (
-            format!("Missing for {} controllers, so they cannot run the desktop.", missing.join(" and ")),
+            tf("Missing for {kinds} controllers, so they cannot run the desktop.", &[("kinds", &listed(&missing))]),
             true,
-            install("Install"),
+            install(t("Install")),
         ),
         _ => (
-            format!("From an older TV Mode for {} controllers: Xbox + B and your own shortcuts do not work in Big Picture.", old.join(" and ")),
+            tf("From an older TV Mode for {kinds} controllers: Xbox + B and your own shortcuts do not work in Big Picture.", &[("kinds", &listed(&old))]),
             true,
-            install("Update"),
+            install(t("Update")),
         ),
     };
     // Two buttons do not fit beside the words.
     let below = s.layout_step == LayoutStep::Confirm;
     let words = if below { col().w_full() } else { col().w(0.0).grow(1.0) }
         .gap(2.0)
-        .child(text("Steam controller layout").font(label()).color(*INK))
+        .child(text(t("Steam controller layout")).font(label()).color(*INK))
         .child(text(note).key("layout-note").w_full().wrap().font(small()).color(if warn { *WARN } else { *INK_3 }));
     let line = if below { col().gap(10.0).items_start() } else { row().gap(20.0).center_y() };
     line.key("layout").w_full().min_h(56.0).py(8.0).child(words).child(control)
+}
+
+/// Several names as one, such as "A and B".
+fn listed(items: &[&str]) -> String {
+    let mut all = items.iter();
+    let first = all.next().map_or_else(String::new, |s| s.to_string());
+    all.fold(first, |a, b| tf("{a} and {b}", &[("a", &a), ("b", b)]))
 }
 
 fn update_setting(s: &App, k: &Kit) -> El {
@@ -303,28 +314,28 @@ fn update_setting(s: &App, k: &Kit) -> El {
     };
     let here = update::current();
     let (note, warn, control) = match &s.snap.update {
-        Update::Unknown | Update::Checking => (format!("You have {here}. Looking for a newer one."), false, el()),
-        Update::Current => (format!("You have {here}, the latest."), false, button("Check now".into(), ButtonVariant::Outline, || Cmd::CheckUpdate)),
+        Update::Unknown | Update::Checking => (tf("You have {here}. Looking for a newer one.", &[("here", here)]), false, el()),
+        Update::Current => (tf("You have {here}, the latest.", &[("here", here)]), false, button(t("Check now").into(), ButtonVariant::Outline, || Cmd::CheckUpdate)),
         Update::New(r) if !update::installable() => {
-            (format!("{} is out. This copy was built from the source code: update it with git.", r.version), true, el())
+            (tf("{version} is out. This copy was built from the source code: update it with git.", &[("version", &r.version)]), true, el())
         }
-        Update::New(r) if s.snap.active => (format!("{} is out. You have {here}. Close Big Picture to update.", r.version), true, el()),
+        Update::New(r) if s.snap.active => (tf("{version} is out. You have {here}. Close Big Picture to update.", &[("version", &r.version), ("here", here)]), true, el()),
         Update::New(r) => (
-            format!("{} is out. You have {here}.", r.version),
+            tf("{version} is out. You have {here}.", &[("version", &r.version), ("here", here)]),
             true,
-            button(format!("Update to {}", r.version), ButtonVariant::Contrast, || Cmd::Update),
+            button(tf("Update to {version}", &[("version", &r.version)]), ButtonVariant::Contrast, || Cmd::Update),
         ),
-        Update::Getting(v) => (format!("Downloading {v}. TV Mode closes and opens again by itself."), false, el()),
+        Update::Getting(v) => (tf("Downloading {version}. TV Mode closes and opens again by itself.", &[("version", v)]), false, el()),
         Update::Failed(why, Some(_)) if !s.snap.active && update::installable() => {
-            (why.clone(), true, button("Try again".into(), ButtonVariant::Outline, || Cmd::Update))
+            (why.clone(), true, button(t("Try again").into(), ButtonVariant::Outline, || Cmd::Update))
         }
-        Update::Failed(why, _) => (why.clone(), true, button("Check again".into(), ButtonVariant::Outline, || Cmd::CheckUpdate)),
+        Update::Failed(why, _) => (why.clone(), true, button(t("Check again").into(), ButtonVariant::Outline, || Cmd::CheckUpdate)),
     };
     let words = col()
         .w(0.0)
         .grow(1.0)
         .gap(2.0)
-        .child(text("TV Mode version").font(label()).color(*INK))
+        .child(text(t("TV Mode version")).font(label()).color(*INK))
         .child(text(note).key("update-note").w_full().wrap().font(small()).color(if warn { *WARN } else { *INK_3 }));
     row().key("update").w_full().min_h(56.0).py(8.0).gap(20.0).center_y().child(words).child(control)
 }
@@ -335,7 +346,7 @@ fn keyboard_setting(s: &App, k: &Kit) -> El {
     let opacity = Slider::new("keyboard-opacity", look.opacity as f32)
         .range(lo..=hi)
         .step(5.0)
-        .label("Keyboard opacity")
+        .label(t("Keyboard opacity"))
         .hide_label()
         .value_text(format!("{}%", look.opacity))
         .width(170.0)
@@ -353,7 +364,7 @@ fn keyboard_setting(s: &App, k: &Kit) -> El {
     let mut control = row().gap(14.0).center_y();
     if moved {
         control = control.child(
-            Button::new("Put back")
+            Button::new(t("Put back"))
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Large)
                 .on_press(|a: &mut App| a.change(|c| c.keyboard = KeyboardLook { opacity: c.keyboard.opacity, ..KeyboardLook::default() }))
@@ -367,13 +378,13 @@ fn keyboard_setting(s: &App, k: &Kit) -> El {
         .w_full()
         .py(8.0)
         .gap(2.0)
-        .child(text("Controller keyboard opacity").font(label()).color(*INK))
-        .child(text("How much it hides what is behind it. Press R3 on it to move it or change its size.").w_full().wrap().font(small()).color(*INK_3))
+        .child(text(t("Controller keyboard opacity")).font(label()).color(*INK))
+        .child(text(t("How much it hides what is behind it. Press R3 on it to move it or change its size.")).w_full().wrap().font(small()).color(*INK_3))
         .child(control)
 }
 
 fn ready_mark() -> El {
-    row().px(10.0).py(4.0).radius(6.0).border(1.0, edge()).child(text("Ready").font(label()).color(*INK_2))
+    row().px(10.0).py(4.0).radius(6.0).border(1.0, edge()).child(text(t("Ready")).font(label()).color(*INK_2))
 }
 
 fn install_layout(a: &mut App) {
@@ -391,12 +402,12 @@ fn install_layout(a: &mut App) {
 }
 
 fn shortcut_note(s: &App) -> String {
-    let names: Vec<&str> = s.cfg.shortcuts.iter().map(|s| s.name.as_str()).collect();
-    if names.is_empty() { "Open a program or do something with Xbox and another button.".into() } else { names.join(", ") }
+    let names: Vec<&str> = s.cfg.shortcuts.iter().map(|s| s.shown()).collect();
+    if names.is_empty() { t("Open a program or do something with Xbox and another button.").into() } else { names.join(", ") }
 }
 
 pub fn setting(name: &str, note: &str, control: El) -> El {
-    let mut words = col().w(0.0).grow(1.0).gap(2.0).child(text(name).font(label()).color(*INK));
+    let mut words = col().w(0.0).grow(1.0).gap(2.0).child(text(name).w_full().wrap().font(label()).color(*INK));
     if !note.is_empty() {
         words = words.child(text(note).w_full().wrap().font(small()).color(*INK_3));
     }
@@ -430,7 +441,7 @@ fn output(s: &App, k: &Kit, layer: &mut Vec<El>, key: &'static str, label: &str,
         .appearance(SelectAppearance::Field)
         .width(270.0)
         .menu_width(270.0)
-        .placeholder("Choose an output")
+        .placeholder(t("Choose an output"))
         .current((!current.is_empty()).then(|| short(current)))
         .open(s.open_menu == Some(key))
         .on_toggle(move |a: &mut App| a.open_menu = if a.open_menu == Some(key) { None } else { Some(key) })
@@ -440,6 +451,29 @@ fn output(s: &App, k: &Kit, layer: &mut Vec<El>, key: &'static str, label: &str,
             if let Some(o) = full.iter().find(|o| short(o) == v).cloned() {
                 a.change(|c| set(c, o));
             }
+        })
+        .build(k, layer)
+}
+
+fn language(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let key = "language";
+    let same = t("Same as Windows");
+    let names: Vec<&str> = std::iter::once(same).chain(LANGUAGES.iter().map(|l| l.name)).collect();
+    // Empty, `System` and a code that is not known all follow Windows.
+    let current = LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(&s.cfg.language)).map_or(same, |l| l.name);
+    Select::new(key, &names)
+        .label(t("Language"))
+        .appearance(SelectAppearance::Field)
+        .width(220.0)
+        .menu_width(220.0)
+        .current(Some(current))
+        .open(s.open_menu == Some(key))
+        .on_toggle(move |a: &mut App| a.open_menu = if a.open_menu == Some(key) { None } else { Some(key) })
+        .on_close(|a: &mut App| a.open_menu = None)
+        .on_choose(|a: &mut App, v: &str, _| {
+            a.open_menu = None;
+            let code = LANGUAGES.iter().find(|l| l.name == v).map_or(SYSTEM, |l| l.code);
+            a.change(|c| c.language = code.into());
         })
         .build(k, layer)
 }
@@ -476,12 +510,15 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("problem", |a| {
         example(a);
-        a.snap.problem = Some("JBL Quantum 360 Wireless Game is not connected. Switch it on and try again.".into());
+        crate::i18n::choose(&a.cfg.language);
+        a.snap.problem = Some(tf("{name} is not connected. Switch it on and try again.", &[("name", "JBL Quantum 360 Wireless Game")]));
         a.snap.outputs.remove(1);
     }),
     ("tv-off", |a| {
         example(a);
-        a.snap.problem = Some(crate::engine::TV_MISSING.into());
+        // As the engine would say it, so the room knows it for the missing TV.
+        crate::i18n::choose(&a.cfg.language);
+        a.snap.problem = Some(t(crate::engine::TV_MISSING).into());
         a.snap.big_picture = Some("AUS258A".into());
         a.snap.screens.truncate(1);
     }),
@@ -543,6 +580,11 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings", |a| {
         example(a);
         a.settings = true;
+    }),
+    ("language-menu", |a| {
+        example(a);
+        a.settings = true;
+        a.open_menu = Some("language");
     }),
     ("help", |a| {
         example(a);
