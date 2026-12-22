@@ -1,10 +1,16 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod cover;
+mod ending;
 mod engine;
+mod games;
+mod games_page;
 mod help;
 mod keyboard;
 mod note;
+mod overlay;
+mod panel;
 mod room;
 mod shortcut_page;
 mod shortcuts;
@@ -20,6 +26,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 const ID: &str = "io.tv-mode.app";
+/// A copy that tries things out on stand-in windows runs beside the real one.
+const TRYING_ID: &str = "io.tv-mode.trying";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,9 +47,18 @@ fn main() {
         println!("{}", layout());
         return;
     }
+    // Draws what shows on the TV into a picture file: `--overlay panel out.bmp`. Nothing opens.
+    if let Some(i) = args.iter().position(|a| a == "--overlay") {
+        let name = args.get(i + 1).map_or("", String::as_str);
+        if let Err(e) = overlay_picture(name, args.get(i + 2).map_or("overlay.bmp", String::as_str)) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let background = args.iter().any(|a| a == "--background");
     let tooling = args.iter().any(|a| a.starts_with("--") && a != "--background");
-    if !tooling && !rune::single_instance(ID) {
+    if !tooling && !rune::single_instance(if sys::trying_out() { TRYING_ID } else { ID }) {
         return;
     }
 
@@ -50,6 +67,7 @@ fn main() {
         scenes: ui::SCENES,
         fonts: theme::FONTS,
         families: theme::FAMILIES,
+        setup: Some(|a, waker| a.games.cache = Some(rune::ImageCache::new(waker))),
         ..AppSpec::new("TV Mode", room::SIZE, ui::App::new, ui::view)
     })
     .args(args.into_iter().filter(|a| a != "--background"))
@@ -73,7 +91,7 @@ fn main() {
     let for_ui = tx.clone();
     let later = handle.clone();
     // Read here as well as by the engine, so the window does not open in the wrong colours.
-    let theme = config::load::<config::Config>(config::SETTINGS).unwrap_or_default().theme;
+    let theme = config::settings().unwrap_or_default().theme;
     handle.update(move |a, _| {
         a.cfg.theme = theme;
         a.send = Some(for_ui);
@@ -114,6 +132,7 @@ fn main() {
 
     let tray_state = tray.clone();
     let window = handle.clone();
+    let for_engine = tx.clone();
     let worker = std::thread::spawn(move || {
         let out = move |out| match out {
             Out::Config(c) => handle.update(move |a, _| a.cfg = c),
@@ -124,10 +143,10 @@ fn main() {
                 }
                 handle.update(move |a, _| a.snap = s);
             }
-            Out::Toast(m) => note::show(m),
+            Out::Toast(n) => note::tell(n),
             Out::Quit => handle.quit(),
         };
-        engine::run(rx, out, move || window.is_visible())
+        engine::run(rx, for_engine, out, move || window.is_visible())
     });
     app.run();
     // Covers an end that did not come from the tray, so screens are never left moved.
@@ -167,6 +186,56 @@ fn layout() -> String {
         other => serde_json::json!({ "problem": format!("{other:?}") }),
     };
     serde_json::to_string_pretty(&all).unwrap_or_default()
+}
+
+fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
+    use note::{Icon, Note};
+    use shortcuts::Button;
+    let s = String::from;
+    let panel = |place: usize, sound: usize, game: bool| panel::Content {
+        title: s(if game { "Hollow Knight: Silksong" } else { "Big Picture" }),
+        more: s(if game { "1 h 12 min" } else { "" }),
+        battery: Some(2),
+        clock: s("21:47"),
+        places: [&["Game"][..usize::from(game)], &["Big Picture", "Desktop"]].concat().into_iter().map(s).collect(),
+        place,
+        sounds: vec![s("Smart TV Pro"), s("JBL Quantum 360 Wireless Game")],
+        sound: Some(sound),
+        volume: Some(62),
+        keys: vec![(Button::Up, s("Snipping Tool")), (Button::B, s("End the session"))],
+        hint: s("Let go of Xbox to keep playing."),
+    };
+    let tell = |icon, title: &str, more: &str| note::picture(&Note::new(icon, title, more), path);
+    let made = match name {
+        "panel" => panel::picture(&panel(0, 1, true), path),
+        "panel-desktop" => panel::picture(&panel(2, 0, true), path),
+        "panel-no-game" => panel::picture(&panel(0, 0, false), path),
+        "panel-many" => {
+            let mut p = panel(1, 1, true);
+            p.battery = Some(1);
+            p.title = s("A game whose name goes on for longer than anyone would ever want to read");
+            p.keys = shortcuts::BUTTONS.iter().map(|(b, n)| (*b, format!("Something on {n}"))).collect();
+            panel::picture(&p, path)
+        }
+        "cover" => {
+            let c = cover::Content {
+                tv: s(""),
+                picture: (s("Smart TV Pro"), s("2560 × 1440 at 120 Hz")),
+                sound: (s("JBL Quantum 360 Wireless Game"), s("Sound on the headset")),
+            };
+            cover::picture(&c, path)
+        }
+        "ending" => ending::picture(Some("Hollow Knight: Silksong"), path),
+        "ending-no-game" => ending::picture(None, path),
+        "note" => tell(Icon::None, "Big Picture is not open", ""),
+        "note-sound" => tell(Icon::Sound, "Sound is on the headset", "JBL Quantum 360 was turned on"),
+        "note-no-sound" => tell(Icon::NoSound, "The headset is turned off", "The sound is on the TV"),
+        "note-picture" => tell(Icon::Picture, "The game is on the TV now", "It had opened on VG259Q5A"),
+        "note-no-picture" => tell(Icon::NoPicture, "The TV is not answering yet", "Big Picture moves there by itself when it does"),
+        "note-battery" => tell(Icon::Battery, "Controller battery is low", "Charge it, or change the batteries"),
+        _ => return Err(format!("There is no overlay called {name:?}.")),
+    };
+    made.map_err(|e| e.to_string())
 }
 
 /// A TV outline; its screen fills in while Big Picture is on the TV.

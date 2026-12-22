@@ -1,11 +1,14 @@
 //! Settings and the saved "before" state, kept as JSON beside the program.
 use crate::shortcuts::Shortcut;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sound {
     Tv,
+    #[default]
     Headset,
     Leave,
 }
@@ -22,6 +25,110 @@ pub enum Theme {
 
 impl Theme {
     pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+}
+
+/// What ends a session, with Xbox + B.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ending {
+    /// Shows the choices on the TV.
+    #[default]
+    Ask,
+    Desk,
+    Sleep,
+    /// Xbox + B does nothing.
+    Off,
+}
+
+impl Ending {
+    /// In the order the settings show them.
+    pub const ALL: [Ending; 4] = [Ending::Ask, Ending::Desk, Ending::Sleep, Ending::Off];
+}
+
+/// What TV Mode does by itself while you are away from the desk.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sofa {
+    /// Holding the Xbox button opens Big Picture.
+    pub hold_start: bool,
+    /// A TV that is off is waited for.
+    pub wait_tv: bool,
+    /// Something calm is shown while the screens change.
+    pub cover: bool,
+    /// Holding the Xbox button shows where you are and what each button does.
+    pub panel: bool,
+    /// A game that opens on another screen, or behind Big Picture, is brought to the TV.
+    pub bring_games: bool,
+    /// A TV that went away and came back gets everything again.
+    pub come_back: bool,
+    pub follow_headset: bool,
+    pub battery: bool,
+    /// What went wrong is said on the TV too.
+    pub say_problems: bool,
+    pub ending: Ending,
+}
+
+impl Default for Sofa {
+    fn default() -> Self {
+        Self {
+            hold_start: true,
+            wait_tv: true,
+            cover: true,
+            panel: true,
+            bring_games: true,
+            come_back: true,
+            follow_headset: true,
+            battery: true,
+            say_problems: true,
+            ending: Ending::Ask,
+        }
+    }
+}
+
+/// A picture size, and how many times a second it changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mode {
+    pub w: u32,
+    pub h: u32,
+    pub hz: u32,
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} × {} at {} Hz", self.w, self.h, self.hz)
+    }
+}
+
+/// How one game opens on the TV. What is None or `Leave` stays as usual.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameSetup {
+    /// Steam's number for the game.
+    pub app: u32,
+    pub name: String,
+    #[serde(default)]
+    pub picture: Option<Mode>,
+    #[serde(default)]
+    pub hdr: Option<bool>,
+    #[serde(default = "leave")]
+    pub sound: Sound,
+    /// A program that opens with it: its name, and what to open.
+    #[serde(default)]
+    pub also: Option<(String, String)>,
+    #[serde(default = "yes")]
+    pub bring: bool,
+}
+
+fn leave() -> Sound {
+    Sound::Leave
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl GameSetup {
+    pub fn new(app: u32, name: &str) -> Self {
+        Self { app, name: name.into(), picture: None, hdr: None, sound: Sound::Leave, also: None, bring: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,8 +149,16 @@ pub struct Config {
     pub keyboard: KeyboardLook,
     /// Install a newer release by itself, while Big Picture is closed.
     pub auto_update: bool,
-    #[serde(deserialize_with = "or_default")]
     pub theme: Theme,
+    pub sofa: Sofa,
+    #[serde(deserialize_with = "readable")]
+    pub games: Vec<GameSetup>,
+}
+
+impl Config {
+    pub fn game(&self, app: u32) -> Option<&GameSetup> {
+        self.games.iter().find(|g| g.app == app)
+    }
 }
 
 /// Where the controller keyboard sits, how big it is and how much shows through it.
@@ -77,15 +192,10 @@ impl Default for KeyboardLook {
     }
 }
 
-/// Leaves out a shortcut that cannot be read, so it does not cost the other settings.
-fn readable<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Shortcut>, D::Error> {
+/// Leaves out an entry that cannot be read, so it does not cost the others.
+fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     let all = Vec::<serde_json::Value>::deserialize(d)?;
     Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
-}
-
-/// A value that cannot be read does not cost the other settings.
-fn or_default<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 impl Default for Config {
@@ -102,15 +212,32 @@ impl Default for Config {
             keyboard: KeyboardLook::default(),
             auto_update: true,
             theme: Theme::System,
+            sofa: Sofa::default(),
+            games: Vec::new(),
         }
     }
 }
 
 /// What to go back to.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Before {
     pub audio: Option<String>,
     pub screens: Vec<(String, i32, i32)>,
+    /// The TV was connected but unused, and was turned on in Windows. `screens` leaves it out.
+    pub extended: bool,
+    /// How things were before the game that is running changed them.
+    pub game: Option<BeforeGame>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BeforeGame {
+    pub picture: Option<Mode>,
+    pub hdr: Option<bool>,
+    pub audio: Option<String>,
+    /// The output the game was given. Another one was chosen since, by a person: that one stays.
+    pub given: Option<String>,
 }
 
 fn file(name: &str) -> PathBuf {
@@ -120,16 +247,69 @@ fn file(name: &str) -> PathBuf {
 
 pub const SETTINGS: &str = "settings.json";
 pub const BEFORE: &str = "before.json";
+/// Screen positions still to put back, once a TV that was off is on again.
+pub const LATER: &str = "later.json";
 
-pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
+fn read<T: DeserializeOwned>(name: &str) -> Option<T> {
     let bytes = std::fs::read(file(name)).ok()?;
     // Windows PowerShell and Notepad may put a byte order mark first, which JSON does not allow.
     serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
 }
 
+pub fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
+    read(name)
+}
+
+/// The settings file was there and could not be read.
+pub static UNREADABLE: AtomicBool = AtomicBool::new(false);
+
+/// The settings. None when there is no file yet. One that cannot be read at all is kept beside the
+/// new one, so nothing typed into it is lost.
+pub fn settings() -> Option<Config> {
+    if let Some(v) = read(SETTINGS) {
+        return Some(sorted_out(v));
+    }
+    let bad = file(SETTINGS);
+    if bad.exists() {
+        let _ = std::fs::rename(&bad, file("settings.unreadable.json"));
+        UNREADABLE.store(true, SeqCst);
+    }
+    None
+}
+
+/// Takes each setting on its own: one that cannot be read keeps its usual value, and costs no other.
+fn sorted_out(v: Value) -> Config {
+    fn put(all: &mut Value, at: &mut Vec<String>, v: Value) {
+        let fits = |all: &Value| Config::deserialize(all).is_ok();
+        let slot = at.iter().fold(&mut *all, |o, k| &mut o[k.as_str()]);
+        let old = std::mem::replace(slot, v.clone());
+        if fits(all) {
+            return;
+        }
+        *at.iter().fold(&mut *all, |o, k| &mut o[k.as_str()]) = old;
+        // A group with one bad setting in it.
+        if let Value::Object(parts) = v {
+            for (k, v) in parts {
+                at.push(k);
+                put(all, at, v);
+                at.pop();
+            }
+        }
+    }
+    let mut all = serde_json::to_value(Config::default()).unwrap_or_default();
+    if let Value::Object(parts) = v {
+        for (k, v) in parts {
+            put(&mut all, &mut vec![k], v);
+        }
+    }
+    Config::deserialize(&all).unwrap_or_default()
+}
+
+/// Written whole beside the old one and then swapped in, so a power cut leaves one or the other.
 pub fn save<T: Serialize>(name: &str, value: &T) -> Result<(), String> {
     let json = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    std::fs::write(file(name), json).map_err(|e| format!("Could not save {name}: {e}"))
+    let new = file(&format!("{name}.new"));
+    std::fs::write(&new, json).and_then(|_| std::fs::rename(&new, file(name))).map_err(|e| format!("Could not save {name}: {e}"))
 }
 
 pub fn remove(name: &str) {
@@ -153,10 +333,31 @@ mod tests {
 
     #[test]
     fn the_theme_follows_windows_unless_chosen() {
-        let theme = |json: &str| serde_json::from_str::<Config>(json).unwrap().theme;
+        let theme = |json: &str| sorted_out(serde_json::from_str(json).unwrap()).theme;
         assert_eq!(theme(r#"{"tv":"X"}"#), Theme::System);
         assert_eq!(theme(r#"{"theme":"Dark"}"#), Theme::Dark);
         assert_eq!(theme(r#"{"theme":"Pink"}"#), Theme::System);
+    }
+
+    #[test]
+    fn one_bad_setting_does_not_cost_the_others() {
+        let c = sorted_out(serde_json::from_str(
+            r#"{"tv":"X","sound":"Loud","watch":"maybe","keyboard":{"opacity":999,"size":1.2},"sofa":{"panel":false,"ending":"Party"},"new_one":1,
+            "games":[{"app":620,"name":"Portal 2","picture":{"w":1920,"h":1080,"hz":120}},{"app":"x"}],
+            "shortcuts":[{"button":"Up","name":"Lock","action":{"Do":"Lock"}}]}"#).unwrap());
+        assert_eq!((c.tv.as_str(), c.sound, c.watch), ("X", Sound::Headset, true));
+        assert_eq!((c.keyboard.opacity, c.keyboard.size), (80, 1.2));
+        assert_eq!((c.sofa.panel, c.sofa.ending, c.sofa.wait_tv), (false, Ending::Ask, true));
+        assert_eq!((c.games.len(), c.shortcuts.len()), (1, 1));
+        assert_eq!((c.games[0].sound, c.games[0].bring), (Sound::Leave, true));
+        assert_eq!(sorted_out(serde_json::to_value(&c).unwrap()), c);
+        assert_eq!(sorted_out(Value::Null), Config::default());
+    }
+
+    #[test]
+    fn a_session_from_an_older_version_can_still_be_put_back() {
+        let b: Before = serde_json::from_str(r#"{"audio":"id","screens":[["MON",0,0]]}"#).unwrap();
+        assert_eq!((b.screens.len(), b.extended, b.game), (1, false, None));
     }
 
     #[test]

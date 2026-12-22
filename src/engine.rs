@@ -1,12 +1,15 @@
 //! The background half: one thread that watches for Big Picture and does the switching.
-use crate::config::{self, BEFORE, Before, Config, KeyboardLook, SETTINGS, Sound};
+use crate::config::{self, BEFORE, Before, BeforeGame, Config, Ending, GameSetup, KeyboardLook, LATER, Mode, SETTINGS, Sound};
+use crate::games::{self, Game};
+use crate::note::{Icon, Note};
 use crate::shortcuts::{self, Action, Button, Task};
 use crate::steam;
 use crate::sys::{self, Screen};
 use crate::update::{self, Release, Update};
+use crate::{cover, ending, keyboard, overlay, panel};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -31,7 +34,37 @@ pub enum Cmd {
     Update,
     /// One of your own shortcuts.
     Run(Button),
+    /// The Xbox button is held by itself, and then for longer.
+    Held,
+    HeldLong,
+    /// Another button was pressed after that.
+    Pressed(Press),
+    LetGo,
+    /// The controller went away with the button held.
+    Lost,
+    /// Do not wait for the TV: Big Picture stays where it is.
+    StayHere,
+    /// Stop opening Big Picture.
+    Cancel,
+    End(End),
+    /// Look at the installed games again.
+    Games,
     Quit,
+}
+
+/// The buttons that move the two cables in the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    A,
+    X,
+}
+
+/// How a session ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Desk,
+    Sleep,
+    TurnOff,
 }
 
 /// What the window shows.
@@ -44,6 +77,15 @@ pub struct Snapshot {
     pub big_picture: Option<String>,
     /// We moved it, and will put things back.
     pub active: bool,
+    /// Big Picture is open, and moves when the TV answers.
+    pub waiting: bool,
+    /// The game that is running.
+    pub game: Option<String>,
+    /// The installed games: Steam's number and the name.
+    pub games: Vec<(u32, String)>,
+    /// What the TV can show, and whether it has HDR. Known while it is on.
+    pub tv_modes: Vec<Mode>,
+    pub tv_hdr: bool,
     pub starts_with_windows: bool,
     pub shortcuts_taken: bool,
     /// TV Mode's controller layout in Steam.
@@ -55,7 +97,7 @@ pub struct Snapshot {
 pub enum Out {
     Config(Config),
     Snapshot(Snapshot),
-    Toast(String),
+    Toast(Note),
     Quit,
 }
 
@@ -67,6 +109,11 @@ const LAYOUT_EVERY: Duration = Duration::from_secs(5);
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long Steam gets to open it after we ask.
 const OPENING: Duration = Duration::from_secs(60);
+/// How long a TV that is off is waited for.
+const WAITING: Duration = Duration::from_secs(120);
+/// How long Steam gets to close Big Picture at the end.
+const CLOSING: Duration = Duration::from_secs(12);
+const BATTERY_EVERY: Duration = Duration::from_secs(60);
 pub const TV_MISSING: &str = "The TV was not found. Switch it on and check the HDMI cable.";
 const KEY_START: i32 = 1;
 const KEY_SOUND: i32 = 2;
@@ -114,6 +161,59 @@ impl Resting {
     }
 }
 
+/// Where you can be. The panel shows them in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Game,
+    BigPicture,
+    Desktop,
+}
+
+impl Place {
+    /// Without a game, there is no such place.
+    fn all(game: bool) -> &'static [Place] {
+        const ALL: [Place; 3] = [Place::Game, Place::BigPicture, Place::Desktop];
+        if game { &ALL } else { &ALL[1..] }
+    }
+
+    fn next(self, game: bool) -> Place {
+        let all = Self::all(game);
+        let at = all.iter().position(|p| *p == self).unwrap_or(0);
+        all[(at + 1) % all.len()]
+    }
+
+    /// What Xbox + A goes to: the desktop, and from there back to where you were.
+    fn other(self, last: Place, game: bool) -> Place {
+        match (self, last) {
+            (Place::Desktop, Place::Game) if game => Place::Game,
+            (Place::Desktop, _) => Place::BigPicture,
+            _ => Place::Desktop,
+        }
+    }
+}
+
+/// The game that is running.
+struct Playing {
+    app: u32,
+    game: Option<Game>,
+    since: Instant,
+    /// The windows that were there before it, so another program's is not taken for the game's.
+    others: Vec<isize>,
+    /// Its window, how often it was moved, and when last.
+    window: isize,
+    moves: u8,
+    moved: Option<Instant>,
+    /// The screen it was moved from.
+    opened_on: String,
+    /// It has been on the TV: moving it away is then up to you.
+    settled: bool,
+    /// It has been in front, so Big Picture over it is what you asked for.
+    fronted: bool,
+    covered: Option<Instant>,
+    /// Its own picture and sound were set.
+    set_up: bool,
+}
+
 /// A newer release being downloaded.
 struct Getting {
     rx: Receiver<Result<PathBuf, String>>,
@@ -124,6 +224,8 @@ struct Getting {
 }
 
 struct Engine<F: Fn(Out)> {
+    /// For what opens on the TV to answer with.
+    tx: Sender<Cmd>,
     cfg: Config,
     snap: Snapshot,
     sent: Option<Snapshot>,
@@ -139,14 +241,39 @@ struct Engine<F: Fn(Out)> {
     update_seen: Option<Instant>,
     checking: Option<Receiver<Result<Option<Release>, String>>>,
     getting: Option<Getting>,
+    /// Since when the TV is waited for.
+    waiting: Option<Instant>,
+    /// Opening it was cancelled: close it if it still appears.
+    cancelled: Option<Instant>,
+    /// The TV went away during a session, and the sound was on it.
+    tv_lost: bool,
+    tv_had_sound: bool,
+    /// The TV that `tv_modes` is about.
+    tv_known: Option<(String, i32, i32)>,
+    headset_was: Option<bool>,
+    battery_seen: Option<Instant>,
+    battery_told: bool,
+    playing: Option<Playing>,
+    library: Vec<Game>,
+    reading: Option<Receiver<Vec<Game>>>,
+    /// Where you were before the desktop.
+    last_place: Place,
+    /// Where letting go of the Xbox button goes, and where you were when the panel opened.
+    panel: Option<(Place, Place)>,
+    panel_closed: Option<Instant>,
+    /// "Keep holding" is on screen.
+    starting: bool,
+    /// The session is being ended, since then.
+    ending: Option<(End, Instant)>,
     quit: bool,
 }
 
-pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'static) {
+pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'static) {
     sys::init_com();
-    let saved: Option<Config> = config::load(SETTINGS);
+    let saved: Option<Config> = config::settings();
     let first_run = saved.is_none();
     let mut e = Engine {
+        tx,
         cfg: saved.unwrap_or_default(),
         snap: Snapshot { starts_with_windows: sys::starts_with_windows(), ..Default::default() },
         sent: None,
@@ -160,15 +287,34 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'sta
         update_seen: None,
         checking: None,
         getting: None,
+        waiting: None,
+        cancelled: None,
+        tv_lost: false,
+        tv_had_sound: false,
+        tv_known: None,
+        headset_was: None,
+        battery_seen: None,
+        battery_told: false,
+        playing: None,
+        library: Vec::new(),
+        reading: None,
+        last_place: Place::BigPicture,
+        panel: None,
+        panel_closed: None,
+        starting: false,
+        ending: None,
         quit: false,
     };
     e.read();
+    e.handle(Cmd::Games);
     if first_run {
         e.guess();
     }
     (e.out)(Out::Config(e.cfg.clone()));
-    shortcuts::WANTED.store(!e.cfg.shortcuts.is_empty(), SeqCst);
-    crate::keyboard::set_look(e.cfg.keyboard);
+    e.apply_config();
+    if config::UNREADABLE.load(SeqCst) {
+        e.snap.problem = Some("Your settings could not be read, so TV Mode started with new ones. The old file is kept beside it as settings.unreadable.json.".into());
+    }
 
     let mut free = claim_keys([false; 4]);
     e.snap.shortcuts_taken = free.contains(&false);
@@ -192,7 +338,7 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'sta
             break;
         }
         // Moved or resized with the controller: keep it, and show it in the window.
-        if let Some(look) = crate::keyboard::take_moved() {
+        if let Some(look) = keyboard::take_moved() {
             e.cfg.keyboard = KeyboardLook { opacity: e.cfg.keyboard.opacity, ..look };
             let r = config::save(SETTINGS, &e.cfg);
             e.keep(r);
@@ -200,7 +346,13 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'sta
         }
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
-            e.handle(match m.wParam.0 as i32 {
+            let key = m.wParam.0 as i32;
+            // With the panel open, the same buttons move its cables, and are read directly.
+            let to_panel = e.panel.is_some() || e.panel_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(300));
+            if to_panel && (key == KEY_SOUND || key == KEY_DESKTOP) {
+                continue;
+            }
+            e.handle(match key {
                 KEY_START => Cmd::Start,
                 KEY_SOUND => Cmd::SwitchSound,
                 KEY_DESKTOP => Cmd::SwitchDesktop,
@@ -215,8 +367,13 @@ pub fn run(rx: Receiver<Cmd>, out: impl Fn(Out), shown: impl Fn() -> bool + 'sta
             }
             next = Instant::now() + Duration::from_millis(750);
         }
+        if e.panel.is_some() {
+            panel::show(e.panel_content());
+        }
         e.publish();
     }
+    panel::close();
+    cover::close();
     if e.snap.active {
         e.put_back();
     }
@@ -278,12 +435,37 @@ impl<F: Fn(Out)> Engine<F> {
         self.snap.problem = r.err();
     }
 
+    /// The same, and says it on the TV: nobody sees the window from the sofa.
+    fn keep_and_say(&mut self, r: Result<(), String>, icon: Icon) {
+        if let Err(e) = &r
+            && self.cfg.sofa.say_problems
+        {
+            let (title, more) = e.split_once(". ").unwrap_or((e, ""));
+            self.say(icon, title.trim_end_matches('.'), more.trim_end_matches('.'));
+        }
+        self.keep(r);
+    }
+
+    fn say(&self, icon: Icon, title: impl Into<String>, more: impl Into<String>) {
+        (self.out)(Out::Toast(Note::new(icon, title, more)));
+    }
+
+    fn apply_config(&self) {
+        let c = &self.cfg;
+        let wanted = !c.shortcuts.is_empty() || c.sofa.panel || c.sofa.hold_start || c.sofa.ending != Ending::Off;
+        shortcuts::WANTED.store(wanted, SeqCst);
+        keyboard::set_look(c.keyboard);
+    }
+
+    fn tv(&self) -> Option<&Screen> {
+        self.snap.screens.iter().find(|s| s.id == self.cfg.tv)
+    }
+
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Configure(c) => {
                 self.cfg = c;
-                shortcuts::WANTED.store(!self.cfg.shortcuts.is_empty(), SeqCst);
-                crate::keyboard::set_look(self.cfg.keyboard);
+                self.apply_config();
                 let r = config::save(SETTINGS, &self.cfg);
                 self.keep(r);
             }
@@ -293,30 +475,106 @@ impl<F: Fn(Out)> Engine<F> {
                 self.snap.starts_with_windows = sys::starts_with_windows();
             }
             Cmd::SwitchSound => {
-                let to = if self.snap.output.as_ref() == Some(&self.cfg.tv_audio) { Sound::Headset } else { Sound::Tv };
-                self.send_sound(to);
+                self.send_sound(self.other_sound());
             }
             Cmd::Sound(to) => self.send_sound(to),
             Cmd::Close => sys::close_big_picture(),
             Cmd::Start => {
+                self.cancelled = None;
                 if let Some(h) = self.read() {
                     if sys::minimized(h) {
                         sys::bring_back(h);
                         std::thread::sleep(Duration::from_millis(400));
                     }
                     let r = self.begin(h);
-                    self.keep(r);
+                    self.keep_and_say(r, Icon::NoPicture);
                 } else {
                     self.snap.problem = None;
                     self.asked = Some(Instant::now());
+                    // A game that is running stays in sight until Big Picture covers it.
+                    if self.playing.is_none() {
+                        self.cover();
+                    }
                     sys::open_big_picture();
                 }
             }
-            Cmd::SwitchDesktop => match sys::big_picture() {
-                Some(h) => sys::switch_desktop(h),
-                None => (self.out)(Out::Toast("Big Picture is not open".into())),
-            },
-            Cmd::Keyboard => crate::keyboard::toggle(),
+            Cmd::SwitchDesktop => {
+                let (at, game) = (self.place(), self.game_window().is_some());
+                if at == Place::Desktop && !game && sys::big_picture().is_none() {
+                    return self.say(Icon::None, "Big Picture is not open", "");
+                }
+                self.go(at.other(self.last_place, game));
+            }
+            Cmd::Held => {
+                if self.here() {
+                    if self.cfg.sofa.panel {
+                        let at = self.place();
+                        self.panel = Some((at, at));
+                    }
+                } else if self.cfg.sofa.hold_start && !self.cfg.tv.is_empty() && self.asked.is_none() {
+                    self.starting = true;
+                    self.say(Icon::Picture, "Keep holding to open Big Picture", "");
+                }
+            }
+            Cmd::HeldLong => {
+                if std::mem::take(&mut self.starting) {
+                    self.handle(Cmd::Start);
+                }
+            }
+            Cmd::Pressed(p) => {
+                self.starting = false;
+                let game = self.game_window().is_some();
+                match (p, &mut self.panel) {
+                    (Press::A, Some((to, _))) => *to = to.next(game),
+                    (Press::X, Some(_)) => {
+                        let r = self.set_sound(self.other_sound());
+                        self.keep_and_say(r, Icon::NoSound);
+                        self.read();
+                    }
+                    _ => {}
+                }
+            }
+            Cmd::LetGo => {
+                self.starting = false;
+                if let Some((to, from)) = self.close_panel()
+                    && to != from
+                {
+                    self.go(to);
+                }
+            }
+            Cmd::Lost => {
+                self.starting = false;
+                self.close_panel();
+            }
+            Cmd::StayHere => self.waiting = None,
+            Cmd::Cancel => {
+                self.asked = None;
+                self.waiting = None;
+                cover::close();
+                if sys::big_picture().is_some() {
+                    self.handle(Cmd::End(End::Desk));
+                } else {
+                    self.cancelled = Some(Instant::now());
+                }
+            }
+            Cmd::End(how) => {
+                self.close_panel();
+                self.waiting = None;
+                if self.closes_big_picture(how) && sys::big_picture().is_some() {
+                    sys::close_big_picture();
+                }
+                self.ending = Some((how, Instant::now()));
+            }
+            Cmd::Games => {
+                if self.reading.is_none() {
+                    let (tx, rx) = mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(games::installed());
+                    });
+                    self.reading = Some(rx);
+                }
+            }
+            Cmd::Keyboard => keyboard::toggle(),
             Cmd::CheckLayout => self.layout_seen = None,
             Cmd::CheckUpdate => self.update_seen = None,
             Cmd::Update => match self.snap.update.clone() {
@@ -324,7 +582,19 @@ impl<F: Fn(Out)> Engine<F> {
                 _ => {}
             },
             Cmd::Run(button) => {
-                let Some(s) = self.cfg.shortcuts.iter().find(|s| s.button == button).cloned() else { return };
+                self.close_panel();
+                self.starting = false;
+                let Some(s) = self.cfg.shortcuts.iter().find(|s| s.button == button).cloned() else {
+                    if button == Button::B && self.here() {
+                        match self.cfg.sofa.ending {
+                            Ending::Ask => ending::ask(self.snap.game.clone(), self.tx.clone()),
+                            Ending::Desk => self.handle(Cmd::End(End::Desk)),
+                            Ending::Sleep => self.handle(Cmd::End(End::Sleep)),
+                            Ending::Off => {}
+                        }
+                    }
+                    return;
+                };
                 match s.action {
                     Action::Do(Task::BigPicture) => self.handle(Cmd::Start),
                     Action::Do(Task::Keyboard) => self.handle(Cmd::Keyboard),
@@ -335,18 +605,131 @@ impl<F: Fn(Out)> Engine<F> {
         }
     }
 
+    fn other_sound(&self) -> Sound {
+        if self.snap.output.as_ref() == Some(&self.cfg.tv_audio) { Sound::Headset } else { Sound::Tv }
+    }
+
     fn send_sound(&mut self, to: Sound) {
         let r = self.set_sound(to);
         if r.is_ok() {
-            (self.out)(Out::Toast(if to == Sound::Tv { "Sound on the TV" } else { "Sound on the headset" }.into()));
+            let (title, name) = match to {
+                Sound::Tv => ("Sound on the TV", &self.cfg.tv_audio),
+                _ => ("Sound on the headset", &self.cfg.headset_audio),
+            };
+            self.say(Icon::Sound, title, short(name));
         }
-        self.keep(r);
+        self.keep_and_say(r, Icon::NoSound);
         self.read();
+    }
+
+    // ---------- Where you are ----------
+
+    /// Something of the session is on: the controller's buttons are for that.
+    fn here(&self) -> bool {
+        self.snap.active || self.snap.big_picture.is_some() || self.playing.is_some()
+    }
+
+    fn game_window(&self) -> Option<HWND> {
+        let p = self.playing.as_ref()?;
+        games::window(p.game.as_ref(), &p.others, &self.snap.screens)
+    }
+
+    fn place(&self) -> Place {
+        if self.game_window().is_some_and(sys::in_front) {
+            Place::Game
+        } else if sys::big_picture().is_some_and(sys::in_front) {
+            Place::BigPicture
+        } else {
+            Place::Desktop
+        }
+    }
+
+    fn go(&mut self, to: Place) {
+        let (game, big) = (self.game_window(), sys::big_picture());
+        let at = self.place();
+        if at != Place::Desktop {
+            self.last_place = at;
+        }
+        match (to, game, big) {
+            (Place::Game, Some(h), _) | (Place::BigPicture, _, Some(h)) => sys::bring_back(h),
+            (Place::BigPicture, _, None) => self.handle(Cmd::Start),
+            (Place::Game, None, _) => {}
+            // The one in front last, so the other does not come up for a moment.
+            (Place::Desktop, ..) => {
+                let mut both = [game, big];
+                if at == Place::Game {
+                    both.reverse();
+                }
+                both.into_iter().flatten().for_each(sys::minimize);
+            }
+        }
+        if let Some(p) = &mut self.playing {
+            // From here on, what covers it is your choice.
+            p.fronted = true;
+        }
+    }
+
+    fn close_panel(&mut self) -> Option<(Place, Place)> {
+        let was = self.panel.take()?;
+        self.panel_closed = Some(Instant::now());
+        panel::close();
+        Some(was)
+    }
+
+    fn panel_content(&self) -> panel::Content {
+        let (to, from) = self.panel.unwrap_or((Place::Desktop, Place::Desktop));
+        let game = self.game_window().is_some();
+        let all = Place::all(game);
+        let sounds: Vec<_> = [&self.cfg.tv_audio, &self.cfg.headset_audio].into_iter().filter(|n| !n.is_empty()).collect();
+        let mut keys: Vec<_> = self.cfg.shortcuts.iter().map(|s| (s.button, s.name.clone())).collect();
+        if self.cfg.sofa.ending != Ending::Off && !keys.iter().any(|k| k.0 == Button::B) {
+            keys.push((Button::B, "End the session".into()));
+        }
+        let hint = match (to, to == from) {
+            (Place::Game, true) => "Let go of Xbox to keep playing.",
+            (Place::Game, false) => "Let go of Xbox to go to the game.",
+            (_, true) => "Let go of Xbox to close this.",
+            (Place::BigPicture, false) if game => "Let go of Xbox to go to Big Picture. The game stays open.",
+            (Place::BigPicture, false) => "Let go of Xbox to go to Big Picture.",
+            (Place::Desktop, false) if game => "Let go of Xbox to go to the desktop. The game stays open.",
+            (Place::Desktop, false) => "Let go of Xbox to go to the desktop.",
+        };
+        let name = |p: &Place| match p {
+            Place::Game => "Game".to_string(),
+            Place::BigPicture => "Big Picture".to_string(),
+            Place::Desktop => "Desktop".to_string(),
+        };
+        panel::Content {
+            title: self.snap.game.clone().unwrap_or_else(|| "Big Picture".into()),
+            more: self.playing.as_ref().map(|p| for_how_long(p.since.elapsed())).unwrap_or_default(),
+            battery: keyboard::battery(),
+            clock: sys::clock(),
+            places: all.iter().map(name).collect(),
+            place: all.iter().position(|p| *p == to).unwrap_or(0),
+            sound: sounds.iter().position(|n| Some(*n) == self.snap.output.as_ref()),
+            sounds: sounds.iter().map(|n| short(n).to_string()).collect(),
+            volume: sys::volume(),
+            keys,
+            hint: hint.into(),
+        }
+    }
+
+    /// Covers the TV while things move on it.
+    fn cover(&self) {
+        let Some(tv) = self.tv().filter(|_| self.cfg.sofa.cover) else { return };
+        let mode = sys::mode(&tv.id).map(|m| m.to_string()).unwrap_or_default();
+        let (name, more) = match self.cfg.sound {
+            Sound::Tv => (self.cfg.tv_audio.as_str(), "Sound on the TV"),
+            Sound::Headset => (self.cfg.headset_audio.as_str(), "Sound on the headset"),
+            Sound::Leave => (self.snap.output.as_deref().unwrap_or_default(), "Sound stays here"),
+        };
+        let what = cover::Content { tv: tv.id.clone(), picture: (tv.name.clone(), mode), sound: (short(name).into(), more.into()) };
+        cover::show(what, Some(self.tx.clone()));
     }
 
     /// Nothing would be lost by TV Mode closing for a moment.
     fn idle(&self) -> bool {
-        !self.snap.active && self.snap.big_picture.is_none() && !crate::keyboard::is_open()
+        !self.here() && self.asked.is_none() && self.ending.is_none() && !keyboard::is_open() && !ending::is_open()
     }
 
     fn get(&mut self, r: Release, quiet: bool) {
@@ -417,7 +800,7 @@ impl<F: Fn(Out)> Engine<F> {
         // The new copy opens the way this one is: with its window, or only beside the clock.
         match update::install(g.ready.as_deref().unwrap(), quiet && !(self.shown)()) {
             Ok(()) => {
-                (self.out)(Out::Toast(format!("Updating TV Mode to {}", g.release.version)));
+                self.say(Icon::None, format!("Updating TV Mode to {}", g.release.version), "");
                 self.quit = true;
             }
             Err(e) => self.snap.update = Update::Failed(e, Some(g.release)),
@@ -430,30 +813,376 @@ impl<F: Fn(Out)> Engine<F> {
             self.snap.layout = steam::layout();
             self.layout_seen = Some(Instant::now());
         }
+        let had = self.snap.output.clone();
         let h = self.read();
-        let open = h.is_some();
-        if let Some(h) = h {
-            self.last_seen = Some(Instant::now());
-            let asked = self.asked.take().is_some();
-            if !self.was_open && !self.snap.active && (self.cfg.watch || asked) {
-                // Let Steam finish sizing its window first.
-                std::thread::sleep(Duration::from_millis(800));
+        self.know_tv();
+        self.read_library();
+        self.follow_big_picture(h);
+        self.follow_tv(had.as_ref());
+        self.follow_headset(had.as_ref());
+        self.follow_game();
+        self.watch_battery();
+        self.finish();
+        self.snap.waiting = self.waiting.is_some();
+        self.snap.game = self.playing.as_ref().map(|p| p.game.as_ref().map_or("Your game".into(), |g| g.name.clone()));
+    }
+
+    /// Where to show things, and what the TV can do.
+    fn know_tv(&mut self) {
+        let tv = self.tv().cloned();
+        let on_it = self.snap.active || self.snap.big_picture.as_ref().is_some_and(|b| *b == self.cfg.tv);
+        overlay::set_screen(tv.as_ref().filter(|_| on_it).map(Screen::rect));
+        let known = tv.map(|t| (t.id, t.w, t.h));
+        if known.is_some() && known != self.tv_known {
+            self.snap.tv_modes = sys::modes(&self.cfg.tv);
+            self.snap.tv_hdr = sys::hdr(&self.cfg.tv).is_some();
+            self.tv_known = known;
+        }
+    }
+
+    fn follow_big_picture(&mut self, h: Option<HWND>) {
+        self.was_open = {
+            let was = self.was_open;
+            match h {
+                Some(h) => self.big_picture_is_open(h, was),
+                None => self.big_picture_is_closed(),
+            }
+            h.is_some()
+        };
+    }
+
+    fn big_picture_is_open(&mut self, h: HWND, was: bool) {
+        self.last_seen = Some(Instant::now());
+        let asked = self.asked.take().is_some();
+        if self.cancelled.take().is_some_and(|t| t.elapsed() < OPENING) {
+            sys::close_big_picture();
+        } else if !was && !self.snap.active && (self.cfg.watch || asked) {
+            // Let Steam finish sizing its window first.
+            std::thread::sleep(Duration::from_millis(800));
+            let r = self.begin(h);
+            self.keep_and_say(r, Icon::NoPicture);
+        } else if !was && self.snap.active {
+            // Opened again while the game kept the TV.
+            std::thread::sleep(Duration::from_millis(800));
+            let r = self.back_to_tv();
+            self.keep_and_say(r.map(|_| ()), Icon::NoPicture);
+        } else if let Some(since) = self.waiting {
+            if self.tv().is_some() || sys::connected(&self.cfg.tv) {
+                self.waiting = None;
                 let r = self.begin(h);
-                self.keep(r);
-            }
-        } else {
-            if self.asked.is_some_and(|t| t.elapsed() > OPENING) {
-                self.asked = None;
-                self.snap.problem = Some("Steam did not open Big Picture. Check that Steam is running and signed in.".into());
-            }
-            if self.snap.active && self.last_seen.is_none_or(|t| t.elapsed() > GONE) {
-                self.put_back();
-            }
-            if !self.snap.active {
-                self.resting.see(places(&self.snap.screens), Instant::now());
+                self.keep_and_say(r, Icon::NoPicture);
+            } else if since.elapsed() > WAITING {
+                self.waiting = None;
+                self.keep_and_say(Err(TV_MISSING.into()), Icon::NoPicture);
             }
         }
-        self.was_open = open;
+    }
+
+    fn big_picture_is_closed(&mut self) {
+        self.waiting = None;
+        if self.asked.is_some_and(|t| t.elapsed() > OPENING) {
+            self.asked = None;
+            cover::close();
+            let why = "Steam did not open Big Picture. Check that Steam is running and signed in.";
+            self.keep_and_say(Err(why.into()), Icon::NoPicture);
+        }
+        // Big Picture may close and leave the game on: the TV is still in use.
+        let over = self.playing.is_none() && self.ending.is_none() && self.last_seen.is_none_or(|t| t.elapsed() > GONE);
+        if self.snap.active && over {
+            self.put_back();
+        }
+        if !self.snap.active {
+            self.resting.see(places(&self.snap.screens), Instant::now());
+            self.settle_later();
+        }
+    }
+
+    /// The TV was off when things were put back. Windows remembers it as the main screen, and would
+    /// give it that place again.
+    fn settle_later(&mut self) {
+        let Some(tv) = self.tv().cloned() else { return };
+        let Some(later) = config::load::<Before>(LATER) else { return };
+        let wrong = later.extended || (tv.main() && !later.screens.iter().any(|s| s.0 == tv.id && s.1 == 0 && s.2 == 0));
+        let r = if wrong { restore_screens(&later) } else { Ok(()) };
+        config::remove(LATER);
+        self.keep(r);
+        self.read();
+    }
+
+    /// Some TVs drop off for a moment, or are switched off and on again, and Windows moves everything.
+    fn follow_tv(&mut self, had: Option<&String>) {
+        if !self.snap.active {
+            self.tv_lost = false;
+            return;
+        }
+        if self.tv().is_none() {
+            if !self.tv_lost {
+                self.tv_lost = true;
+                self.tv_had_sound = had == Some(&self.cfg.tv_audio);
+            }
+            return;
+        }
+        if !std::mem::take(&mut self.tv_lost) || !self.cfg.sofa.come_back {
+            return;
+        }
+        let r = self.back_to_tv();
+        if r == Ok(true) {
+            self.say(Icon::Picture, "The TV is back", "Everything is on it again");
+        }
+        self.keep_and_say(r.map(|_| ()), Icon::NoPicture);
+        if self.tv_had_sound {
+            // The TV's sound may come back a little after its picture. Windows then moves it by itself.
+            let _ = self.set_sound(Sound::Tv);
+        }
+        self.read();
+    }
+
+    /// Whether anything had to move.
+    fn back_to_tv(&mut self) -> Result<bool, String> {
+        let mut moved = false;
+        let to = sys::with_main(&self.snap.screens, &self.cfg.tv).ok_or(TV_MISSING)?;
+        if self.cfg.make_main && self.tv().is_some_and(|t| !t.main()) {
+            sys::arrange(&to)?;
+            std::thread::sleep(Duration::from_millis(1200));
+            self.read();
+            moved = true;
+        }
+        let Some(tv) = self.tv().cloned() else { return Ok(moved) };
+        let away = |h: &HWND| !sys::minimized(*h) && sys::screen_of(*h, &self.snap.screens).is_none_or(|s| s.id != tv.id);
+        let bring = self.playing.as_ref().is_some_and(|p| self.brings(p.app));
+        // The game last, so it ends up in front.
+        if let Some(h) = sys::big_picture().filter(away) {
+            sys::move_to(h, &tv);
+            moved = true;
+        }
+        if let Some(h) = self.game_window().filter(|_| bring).filter(away) {
+            games::move_to(h, &tv, &self.snap.screens);
+            sys::bring_back(h);
+            moved = true;
+        }
+        Ok(moved)
+    }
+
+    /// The sound goes to the headset when it is turned on, and to the TV when it is turned off.
+    /// A headset whose receiver stays in the PC looks turned on all the time, and changes nothing.
+    fn follow_headset(&mut self, had: Option<&String>) {
+        let name = self.cfg.headset_audio.clone();
+        let here = self.snap.outputs.contains(&name);
+        let was = self.headset_was.replace(here);
+        if !self.snap.active || !self.cfg.sofa.follow_headset || name.is_empty() {
+            return;
+        }
+        match (was, here) {
+            (Some(false), true) => {
+                if self.set_sound(Sound::Headset).is_ok() {
+                    self.say(Icon::Sound, "Sound is on the headset", format!("{} was turned on", short(&name)));
+                }
+            }
+            (Some(true), false) if had == Some(&name) => {
+                if self.set_sound(Sound::Tv).is_ok() {
+                    self.say(Icon::NoSound, "The headset is turned off", "The sound is on the TV");
+                }
+            }
+            _ => return,
+        }
+        self.read();
+    }
+
+    fn watch_battery(&mut self) {
+        if !self.cfg.sofa.battery || !self.here() || self.battery_seen.is_some_and(|t| t.elapsed() < BATTERY_EVERY) {
+            return;
+        }
+        self.battery_seen = Some(Instant::now());
+        let low = keyboard::battery().is_some_and(|b| b <= 1);
+        if low && !self.battery_told {
+            self.say(Icon::Battery, "Controller battery is low", "Charge it, or change the batteries");
+        }
+        self.battery_told = low;
+    }
+
+    // ---------- The game ----------
+
+    fn read_library(&mut self) {
+        let Some(all) = self.reading.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.reading = None;
+        self.snap.games = all.iter().map(|g| (g.app, g.name.clone())).collect();
+        self.library = all;
+        if let Some(p) = &mut self.playing
+            && p.game.is_none()
+        {
+            p.game = self.library.iter().find(|g| g.app == p.app).cloned();
+        }
+    }
+
+    fn brings(&self, app: u32) -> bool {
+        self.cfg.game(app).map_or(self.cfg.sofa.bring_games, |g| g.bring)
+    }
+
+    fn follow_game(&mut self) {
+        let app = games::running().filter(|_| games::steam_is_open());
+        if app != self.playing.as_ref().map(|p| p.app) {
+            if self.playing.take().is_some() {
+                self.undo_game();
+            }
+            if let Some(app) = app {
+                let game = self.library.iter().find(|g| g.app == app).cloned();
+                if game.is_none() {
+                    // Installed since the list was read.
+                    self.handle(Cmd::Games);
+                }
+                self.playing = Some(Playing {
+                    app,
+                    game,
+                    since: Instant::now(),
+                    others: games::windows().iter().map(|h| h.0 as isize).collect(),
+                    window: 0,
+                    moves: 0,
+                    moved: None,
+                    opened_on: String::new(),
+                    settled: false,
+                    fronted: false,
+                    covered: None,
+                    set_up: false,
+                });
+            }
+        }
+        if !self.snap.active || self.tv_lost {
+            return;
+        }
+        let Some(p) = &mut self.playing else { return };
+        let app = p.app;
+        if !std::mem::replace(&mut p.set_up, true)
+            && let Some(g) = self.cfg.game(app).cloned()
+        {
+            let r = self.set_up_game(&g);
+            self.keep_and_say(r, Icon::NoPicture);
+        }
+        if self.brings(app) {
+            self.bring_game();
+        }
+    }
+
+    /// Moves the game's window to the TV when it opened elsewhere, and in front of Big Picture once.
+    fn bring_game(&mut self) {
+        let (Some(h), Some(tv)) = (self.game_window(), self.tv().cloned()) else { return };
+        let from = sys::screen_of(h, &self.snap.screens).map_or("another screen".into(), |s| s.name.clone());
+        let on_tv = sys::screen_of(h, &self.snap.screens).is_some_and(|s| s.id == tv.id);
+        let big_in_front = sys::big_picture().is_some_and(sys::in_front);
+        let Some(p) = &mut self.playing else { return };
+        if p.window != h.0 as isize {
+            // A new window gets a moment to find its own size and place.
+            (p.window, p.moves, p.settled, p.moved) = (h.0 as isize, 0, false, Some(Instant::now()));
+            return;
+        }
+        if sys::minimized(h) {
+            return;
+        }
+        if on_tv {
+            let brought = p.moves > 0 && !p.settled;
+            p.settled = true;
+            if brought {
+                let said = format!("It had opened on {}", p.opened_on);
+                self.say(Icon::Picture, "The game is on the TV now", said);
+            }
+        } else if !p.settled && p.moved.is_none_or(|t| t.elapsed() > Duration::from_millis(1400)) {
+            p.moved = Some(Instant::now());
+            if p.moves < 3 {
+                p.moves += 1;
+                p.opened_on = from;
+                games::move_to(h, &tv, &self.snap.screens);
+            } else {
+                p.settled = true;
+                if self.cfg.sofa.say_problems {
+                    self.say(Icon::NoPicture, format!("The game stayed on {from}"), "Choose the TV in the game's own picture settings");
+                }
+            }
+            return;
+        }
+        let Some(p) = &mut self.playing else { return };
+        p.fronted |= sys::in_front(h);
+        if p.fronted || !big_in_front {
+            p.covered = None;
+        } else if p.covered.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(3) {
+            p.fronted = true;
+            sys::bring_back(h);
+        }
+    }
+
+    /// Gives the game its own picture, sound and companion, and notes what to go back to.
+    fn set_up_game(&mut self, g: &GameSetup) -> Result<(), String> {
+        let tv = self.cfg.tv.clone();
+        let mut before = config::load::<Before>(BEFORE).unwrap_or_default();
+        // Still there when TV Mode was closed and opened again with the game on: that is the older one.
+        if before.game.is_none() {
+            before.game = Some(BeforeGame {
+                picture: g.picture.and_then(|_| sys::mode(&tv)),
+                hdr: g.hdr.and_then(|_| sys::hdr(&tv)),
+                audio: if g.sound == Sound::Leave { None } else { sys::default_output() },
+                given: None,
+            });
+            config::save(BEFORE, &before)?;
+            if let Some((name, target)) = &g.also {
+                shortcuts::open(target.clone(), name.clone());
+            }
+        }
+        let mut r = g.picture.map_or(Ok(()), |m| sys::set_mode(&tv, m));
+        if let Some(on) = g.hdr {
+            r = r.and(sys::set_hdr(&tv, on));
+        }
+        r = r.and(self.set_sound(g.sound));
+        if let Some(b) = before.game.as_mut().filter(|b| b.audio.is_some() && b.given.is_none()) {
+            b.given = sys::default_output();
+            r = r.and(config::save(BEFORE, &before));
+        }
+        self.read();
+        r
+    }
+
+    /// The game closed: its own picture and sound go with it.
+    fn undo_game(&mut self) {
+        let Some(mut before) = config::load::<Before>(BEFORE) else { return };
+        let Some(g) = before.game.take() else { return };
+        let mut r = Ok(());
+        if self.tv().is_some() {
+            if let Some(on) = g.hdr {
+                r = sys::set_hdr(&self.cfg.tv, on);
+            }
+            if let Some(m) = g.picture {
+                r = r.and(sys::set_mode(&self.cfg.tv, m));
+            }
+        }
+        if let Some(id) = g.audio.filter(|_| g.given == sys::default_output())
+            && sys::outputs().is_ok_and(|o| o.iter().any(|(_, i)| *i == id))
+        {
+            r = r.and(sys::set_default_output(&id));
+        }
+        r = r.and(config::save(BEFORE, &before));
+        self.keep(r);
+        self.read();
+    }
+
+    // ---------- The end ----------
+
+    /// Asleep, a game goes on later, and its Big Picture with it. Turning off closes everything anyway.
+    fn closes_big_picture(&self, how: End) -> bool {
+        how == End::Desk || (how == End::Sleep && self.playing.is_none())
+    }
+
+    /// Once Big Picture is gone, puts things back, and then sleeps or turns off.
+    fn finish(&mut self) {
+        let Some((how, since)) = self.ending else { return };
+        if self.closes_big_picture(how) && sys::big_picture().is_some() && since.elapsed() < CLOSING {
+            return;
+        }
+        self.ending = None;
+        if self.snap.active {
+            self.put_back();
+        }
+        match how {
+            End::Desk => {}
+            End::Sleep => sys::sleep(),
+            End::TurnOff => sys::turn_off(),
+        }
     }
 
     fn set_sound(&self, to: Sound) -> Result<(), String> {
@@ -472,25 +1201,55 @@ impl<F: Fn(Out)> Engine<F> {
     }
 
     fn begin(&mut self, h: HWND) -> Result<(), String> {
+        let r = self.move_to_tv(h);
+        cover::close();
+        r
+    }
+
+    fn move_to_tv(&mut self, h: HWND) -> Result<(), String> {
         if self.cfg.tv.is_empty() {
             return Err("Choose which screen is your TV first.".into());
         }
+        let tv = self.cfg.tv.clone();
+        let has_tv = |s: &[Screen]| s.iter().any(|s| s.id == tv);
         let mut screens = sys::screens()?;
-        if !screens.iter().any(|s| s.id == self.cfg.tv) {
+        let first = places(&screens);
+        let extended = !has_tv(&screens);
+        if extended {
+            if !sys::connected(&tv) {
+                if !self.cfg.sofa.wait_tv {
+                    return Err(TV_MISSING.into());
+                }
+                self.waiting = Some(Instant::now());
+                self.say(Icon::NoPicture, "The TV is not answering yet", "Big Picture moves there by itself when it does");
+                return Ok(());
+            }
             sys::extend();
-            std::thread::sleep(Duration::from_secs(3));
-            screens = sys::screens()?;
+            let since = Instant::now();
+            while !has_tv(&screens) && since.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(250));
+                screens = sys::screens()?;
+            }
         }
-        let to = sys::with_main(&screens, &self.cfg.tv)
-            .ok_or(TV_MISSING)?;
-        if !self.snap.active && self.cfg.restore {
-            let before = Before {
-                audio: sys::default_output(),
-                screens: self.resting.before(&places(&screens), &self.cfg.tv),
+        self.waiting = None;
+        let to = sys::with_main(&screens, &tv).ok_or(TV_MISSING)?;
+        self.snap.screens = screens.clone();
+        self.cover();
+        if !self.snap.active {
+            // Always noted, so turning "put everything back" on during the session still works.
+            let same_set = |k: &Before| !k.extended && k.screens.len() == screens.len() && k.screens.iter().all(|a| screens.iter().any(|b| a.0 == b.id));
+            let resting = match config::load::<Before>(LATER).filter(same_set) {
+                Some(later) => later.screens,
+                // Without the TV: that is what there was before it was turned on in Windows.
+                None if extended => self.resting.before(&first, &tv),
+                None => self.resting.before(&places(&screens), &tv),
             };
+            let before = Before { audio: sys::default_output(), screens: resting, extended, game: None };
             config::save(BEFORE, &before)?;
+            config::remove(LATER);
         }
         self.snap.active = true;
+        self.tv_lost = false;
         self.last_seen = Some(Instant::now());
         if self.cfg.make_main {
             sys::arrange(&to)?;
@@ -498,28 +1257,56 @@ impl<F: Fn(Out)> Engine<F> {
         }
         // The window may have been replaced while the screens changed.
         let h = sys::big_picture().unwrap_or(h);
-        if let Some(tv) = sys::screens()?.iter().find(|s| s.id == self.cfg.tv) {
+        if let Some(tv) = sys::screens()?.iter().find(|s| s.id == tv) {
             sys::move_to(h, tv);
+            overlay::set_screen(Some(tv.rect()));
         }
         self.read();
         // Last, so a headset that is off does not stop the picture from moving.
-        self.set_sound(self.cfg.sound)?;
+        let r = self.set_sound(self.cfg.sound);
+        if r.is_err() && self.cfg.sound == Sound::Headset && self.cfg.sofa.follow_headset && self.set_sound(Sound::Tv).is_ok() {
+            self.say(Icon::NoSound, "The headset is turned off", "The sound is on the TV until you turn it on");
+        } else {
+            r?;
+        }
         self.read();
         Ok(())
     }
 
     fn put_back(&mut self) {
+        self.undo_game();
         self.snap.active = false;
+        overlay::set_screen(None);
         let Some(before) = config::load::<Before>(BEFORE) else { return };
-        let mut r = sys::arrange(&before.screens);
-        if let Some(id) = before.audio
-            && sys::outputs().is_ok_and(|o| o.iter().any(|(_, i)| *i == id))
-        {
-            r = r.and(sys::set_default_output(&id));
+        let mut r = Ok(());
+        if self.cfg.restore {
+            let tv_is_off = !sys::screens().is_ok_and(|s| s.iter().any(|s| s.id == self.cfg.tv));
+            r = restore_screens(&before);
+            if tv_is_off && !before.screens.is_empty() && (before.extended || self.cfg.make_main) {
+                r = r.and(config::save(LATER, &before));
+            }
+            if let Some(id) = before.audio
+                && sys::outputs().is_ok_and(|o| o.iter().any(|(_, i)| *i == id))
+            {
+                r = r.and(sys::set_default_output(&id));
+            }
         }
         config::remove(BEFORE);
         self.keep(r);
         self.read();
+    }
+}
+
+fn restore_screens(before: &Before) -> Result<(), String> {
+    if before.extended && !before.screens.is_empty() { sys::arrange_only(&before.screens) } else { sys::arrange(&before.screens) }
+}
+
+/// "1 h 12 min".
+fn for_how_long(d: Duration) -> String {
+    match d.as_secs() / 60 {
+        0 => "Just started".into(),
+        m @ 1..60 => format!("{m} min"),
+        m => format!("{} h {} min", m / 60, m % 60),
     }
 }
 
@@ -549,6 +1336,30 @@ mod tests {
         r.see(steams.clone(), t + Duration::from_secs(10));
         r.see(steams.clone(), t + Duration::from_secs(12));
         assert_eq!(r.before(&steams, "TV"), normal);
+    }
+
+    #[test]
+    fn xbox_a_leaves_the_game_and_goes_back_to_it() {
+        use Place::*;
+        assert_eq!(Game.other(BigPicture, true), Desktop);
+        assert_eq!(Desktop.other(Game, true), Game);
+        assert_eq!(BigPicture.other(Game, true), Desktop);
+        assert_eq!(Desktop.other(BigPicture, true), BigPicture);
+        // The game closed meanwhile.
+        assert_eq!(Desktop.other(Game, false), BigPicture);
+    }
+
+    #[test]
+    fn the_panel_goes_round_the_places_there_are() {
+        use Place::*;
+        assert_eq!([Game.next(true), BigPicture.next(true), Desktop.next(true)], [BigPicture, Desktop, Game]);
+        assert_eq!([BigPicture.next(false), Desktop.next(false)], [Desktop, BigPicture]);
+    }
+
+    #[test]
+    fn the_time_played_is_short() {
+        let of = |m: u64| for_how_long(Duration::from_secs(m * 60));
+        assert_eq!([of(0), of(59), of(72)], ["Just started", "59 min", "1 h 12 min"]);
     }
 
     #[test]

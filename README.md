@@ -1,6 +1,6 @@
 # TV Mode
 
-Puts Steam Big Picture on the TV when it opens, sends the sound where you want it, and puts everything back when it closes. Adds controller shortcuts and a floating keyboard made for a controller. Lives in the notification area, beside the clock.
+Puts Steam Big Picture on the TV when it opens, sends the sound where you want it, and puts everything back when it closes. Follows your game to the TV, and lets you start, switch and end it all from the sofa. Adds controller shortcuts and a floating keyboard made for a controller. Lives in the notification area, beside the clock.
 
 ## Install
 
@@ -23,8 +23,12 @@ Anywhere, holding the Xbox button:
 
 | Press | Does |
 |---|---|
-| Xbox + A | Desktop, or back to Big Picture |
+| Hold Xbox | The panel: where you are, the sound, the volume, the battery and the time. With Big Picture closed, keep holding for 2 seconds to open it |
+| Xbox + A | Desktop, or back to the game or Big Picture |
 | Xbox + X | Sound: TV or headset |
+| Xbox + B | End the session: back to the desk, sleep or turn off |
+
+In the panel, keep Xbox held and press A to choose between the game, Big Picture and the desktop, or X for the sound. Letting go takes you there.
 
 On the desktop:
 
@@ -52,13 +56,31 @@ In the app, **Settings**, **Your shortcuts**, **Set up**. Seven combinations are
 - press keys, such as Ctrl+Shift+S
 - open a file, a folder, a site or a Steam game (`steam://rungameid/620`)
 
-They work everywhere, and changing them does not touch Steam. If you never changed Steam's own Xbox-button layout, Steam also uses some of these: holding Xbox + B closes the game, LT is the magnifier, and the D-pad controls recording.
+They work everywhere, and changing them does not touch Steam. If you never changed Steam's own Xbox-button layout, Steam also uses some of these: holding Xbox + B for over 2 seconds closes the game, LT is the magnifier, and the D-pad controls recording.
+
+## On the sofa
+
+TV Mode does these by itself. Each one can be turned off in **Settings**, **On the sofa**.
+
+- **Waits for the TV.** If it is off, Big Picture opens on the monitor and moves when the TV answers, for up to 2 minutes.
+- **Covers the TV while the screens change**, and shows where the picture and the sound go. B cancels.
+- **Brings games to the TV** when they open on another screen or behind Big Picture. A game that keeps its own full screen mode may not move: choose the TV in its picture settings.
+- **Comes back if the TV blinks** or is switched off and on.
+- **Keeps the TV while a game is on**, even if Big Picture closes. Things go back when the game closes too.
+- **Moves the sound to the headset when you turn it on**, and to the TV when you turn it off. This works for headsets that Windows sees come and go. One whose receiver stays in the PC looks turned on all the time.
+- **Says it on the TV** when the controller battery is low or something went wrong.
+
+### Games
+
+**Games** lists what Steam has installed. Each one can have its own picture (size and refresh rate), HDR, sound, and a program that opens with it. They apply while Big Picture is on the TV and go back when the game closes.
 
 ## If something is wrong
 
 - **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
 - **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app's **Settings** and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
 - **Xbox + A opens Steam's quick access menu, or the layout says a controller "has a layout of its own"**: a desktop or Xbox button layout was made in Steam for that one controller, and Steam uses it in place of TV Mode's. Press **Install** beside **Steam controller layout**: it takes those out (they are backed up) so TV Mode's applies.
+- **The panel does not open, or shows behind the game**: the controller has to report its Xbox button (XInput mode), and nothing can be drawn over a game in exclusive full screen. Use borderless or windowed full screen in the game.
+- **Your settings were reset**: a `settings.json` that cannot be read at all is kept as `settings.unreadable.json` beside the new one. One bad value costs only that value.
 - **One of your own shortcuts also brings Big Picture to the front**: your Steam layout is from 0.1.0. Press **Update** beside **Steam controller layout**.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
 - **An update fails**: the reason is under **TV Mode version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
@@ -85,6 +107,7 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
     cargo build --release
     cargo test
     target/release/tv-mode.exe --scene help --theme light --snap out.png   # dark without --theme; waiting, playing, tv-off, settings, help; all are in src/ui.rs
+    target/release/tv-mode.exe --overlay panel out.bmp       # what shows on the TV: panel, cover, ending, note-sound; all are in src/main.rs
     pwsh tools/Package.ps1                                   # the release zip, in target/package
 
 ## Code
@@ -95,11 +118,12 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/room.rs`: the first screen, with the TV, the headset and their cables
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window, its settings and help
 - `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
-- `src/note.rs`: the short note shown when the sound changes
+- `src/games.rs`, `src/games_page.rs`: the installed games, the one running and its window, and the screen for each one's setup
+- `src/overlay.rs`: drawing over everything on the TV, used by `src/panel.rs` (holding Xbox), `src/cover.rs` (while the screens change), `src/ending.rs` (Xbox + B) and `src/note.rs` (short notices)
 - `src/steam.rs`: whether the Steam controller layout is in place, and installing it
 - `src/update.rs`: finding, downloading and installing a newer release
 - `steam/`: the controller buttons; `tools/`: the installer and the release package
 
-Settings are in `settings.json` beside the program. `before.json` exists only while Big Picture is on the TV, so a crash can still be undone.
+Settings are in `settings.json` beside the program. `before.json` exists only while Big Picture is on the TV, so a crash can still be undone. `later.json` holds screen positions still to put back, when the TV was already off.
 
-For tests, `TV_MODE_TEST_WINDOW` names a window standing in for Big Picture, `TV_MODE_TEST_PAD` a file standing in for the controller, and `TV_MODE_UPDATE_URL` an address standing in for GitHub's latest release. Only a copy named `TV Mode.exe` installs updates, so a build from source never replaces itself.
+For tests, `TV_MODE_TEST_WINDOW` names a window standing in for Big Picture (Steam is then not asked to do anything, and the PC does not sleep or turn off), `TV_MODE_TEST_GAME` one standing in for a game, `TV_MODE_TEST_PAD` a file standing in for the controller, and `TV_MODE_UPDATE_URL` an address standing in for GitHub's latest release. Only a copy named `TV Mode.exe` installs updates, so a build from source never replaces itself.

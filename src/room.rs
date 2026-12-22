@@ -3,7 +3,7 @@
 //! The lights are on while you are at the desk and go out when Big Picture is on the TV. By day or
 //! by night follows the theme.
 use crate::config::{Config, Sound};
-use crate::engine::{Cmd, Snapshot, TV_MISSING, short};
+use crate::engine::{Cmd, End, Snapshot, TV_MISSING, short};
 use crate::steam::Layout;
 use crate::sys::Screen;
 use crate::theme::*;
@@ -105,7 +105,11 @@ enum Now {
     NoTv,
     /// The chosen TV is not among the screens.
     TvGone,
+    /// Big Picture is open, and moves when the TV answers.
+    Waiting,
     Playing,
+    /// Big Picture closed, and the game is still on the TV.
+    GameOnly,
     /// Big Picture is open, and we have not moved it.
     AlreadyOpen,
     Ready,
@@ -114,8 +118,12 @@ enum Now {
 }
 
 fn now(cfg: &Config, sn: &Snapshot) -> Now {
-    if sn.active {
+    if sn.active && sn.big_picture.is_none() && sn.game.is_some() {
+        Now::GameOnly
+    } else if sn.active {
         Now::Playing
+    } else if sn.waiting {
+        Now::Waiting
     } else if sn.screens.is_empty() {
         Now::Looking
     } else if cfg.tv.is_empty() {
@@ -236,7 +244,10 @@ fn monitors(s: &App, l: Light, n: Now) -> Vec<El> {
         .zip(place)
         .map(|(d, (x, y, w, h))| {
             let id = d.id.clone();
-            let m = col()
+            // Big Picture is here for now: this one is lit.
+            let lit = n == Now::Waiting && s.snap.big_picture.as_ref() == Some(&d.id);
+            let (fill, ink) = if lit { (rgb(0xffd34a), rgb(0x241b02)) } else { (l.monitor, l.monitor_ink) };
+            let mut m = col()
                 .key(format!("screen-{}", d.id))
                 .absolute(x, y)
                 .w(w)
@@ -244,10 +255,17 @@ fn monitors(s: &App, l: Light, n: Now) -> Vec<El> {
                 .px(if small { 12.0 } else { 18.0 })
                 .py(if small { 12.0 } else { 17.0 })
                 .radius(6.0)
-                .fill(l.monitor)
+                .fill(fill)
                 .border(5.0, l.casing)
-                .child(text(d.name.clone()).w_full().font(TextStyle::new(if small { 12.0 } else { 14.0 }, 600.0).lh(18.0)).color(l.monitor_ink).max_lines(1))
-                .child(text(size(d)).font(note_text()).color(l.monitor_ink).max_lines(1));
+                .child(text(d.name.clone()).w_full().font(TextStyle::new(if small { 12.0 } else { 14.0 }, 600.0).lh(18.0)).color(ink).max_lines(1));
+            m = if lit {
+                let tile = |w: f32, c: u32| el().w(w).h(if small { 22.0 } else { 34.0 }).radius(2.0).fill(rgb(c));
+                let k = if small { 0.6 } else { 1.0 };
+                let row = row().gap(6.0 * k).a11y_hidden().child(tile(60.0 * k, 0x2b2205));
+                m.justify_between().child((0..3).fold(row, |r, _| r.child(tile(28.0 * k, 0xd99a00))))
+            } else {
+                m.child(text(size(d)).font(note_text()).color(ink).max_lines(1))
+            };
             // Asked which one is the TV, pressing it is an answer too.
             if n != Now::NoTv {
                 return m;
@@ -278,6 +296,7 @@ fn tv(s: &App, l: Light, n: Now) -> El {
         let note = match n {
             Now::Looking => "",
             Now::NoTv => "Not chosen yet",
+            Now::Waiting => "Not answering yet",
             _ => "Not connected",
         };
         return base.border(3.0, l.metal).border_dash(9.0, 6.0).child(names(name, note.into(), l.ink));
@@ -393,7 +412,9 @@ fn words(s: &App, k: &Kit, l: Light, n: Now, layer: &mut Vec<El>) -> El {
         Now::Looking => "Looking for your screens",
         Now::NoTv => "Which screen is your TV?",
         Now::TvGone => "The TV is not answering",
+        Now::Waiting => "Waiting for the TV",
         Now::Playing => "Big Picture is on the TV",
+        Now::GameOnly => "Your game is on the TV",
         Now::AlreadyOpen => "Big Picture is already open",
         Now::Ready => "Ready for Big Picture",
         Now::ByHand => "It moves only when you ask",
@@ -405,6 +426,13 @@ fn words(s: &App, k: &Kit, l: Light, n: Now, layer: &mut Vec<El>) -> El {
         Now::Looking => c,
         Now::Playing if s.cfg.restore => c.child(line("Your screens and sound go back to where they were when you close it.")),
         Now::Playing => c.child(line("Things stay this way when you close it.")),
+        Now::GameOnly if s.cfg.restore => c.child(line("Your screens and sound go back to where they were when you close it.")),
+        Now::GameOnly => c.child(line("Things stay this way when you close it.")),
+        Now::Waiting => {
+            let on = s.snap.big_picture.as_ref().and_then(|b| s.snap.screens.iter().find(|d| d.id == *b));
+            let on = on.map_or("another screen", |d| d.name.as_str());
+            c.child(line(&format!("Big Picture is on {on} for now, and moves by itself as soon as the TV answers.")))
+        }
         Now::TvGone => c.child(line("Turn it on, or check the HDMI cable.")),
         Now::AlreadyOpen => c.child(line(&format!("Move it to {tv_name} when you are ready."))),
         Now::NoTv => c.child(row().gap(6.0).items_start().child(part("Big Picture will go to")).child(picture_word(s, k, l, layer))),
@@ -458,24 +486,32 @@ fn underlined(key: &str, words: &str, ink: Color) -> El {
         .child(el().w_full().h(2.0).fill(ink))
 }
 
+/// How large the words in a sentence are.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Underline {
+    Usual,
+    Large,
+}
+
 /// A word in the sentence that can be changed, underlined in the colour of its cable.
-fn word(s: &App, l: Light, key: &'static str, what: &str, value: &str, line: Color) -> Menu {
+pub fn word(s: &App, ink: Color, size: Underline, key: &'static str, what: &str, value: &str, line: Color) -> Menu {
     let open = s.open_menu == Some(key);
+    let (font, wide) = if size == Underline::Large { (TextStyle::new(19.0, 600.0).lh(30.0), 420.0) } else { (strong(), 300.0) };
     let trigger = col()
         .role("button")
         .label(format!("{what}: {value}"))
         .focusable(true)
         .hit()
-        .max_w(300.0)
+        .max_w(wide)
         .radius(4.0)
-        .hover(l.ink.alpha(0.07))
+        .hover(ink.alpha(0.07))
         .on_press(move |a: &mut App| a.open_menu = if a.open_menu == Some(key) { None } else { Some(key) })
-        .child(text(value.to_string()).font(strong()).color(l.ink).max_lines(1))
+        .child(text(value.to_string()).font(font).color(ink).max_lines(1))
         .child(el().w_full().h(4.0).fill(line));
     Menu::new(key)
         .label(what)
         .open(open)
-        .placement(Placement::TopStart)
+        .placement(if size == Underline::Large { Placement::BottomStart } else { Placement::TopStart })
         .min_width(260.0)
         .padding(6.0)
         .on_close(|a: &mut App| a.open_menu = None)
@@ -496,7 +532,7 @@ fn choose_tv(a: &mut App, id: &str) {
 
 fn picture_word(s: &App, k: &Kit, l: Light, layer: &mut Vec<El>) -> El {
     let value = the_tv(s).map_or("choose a screen", |d| d.name.as_str());
-    let mut m = word(s, l, "picture-word", "Screen to use as the TV", value, *PICTURE);
+    let mut m = word(s, l.ink, Underline::Usual, "picture-word", "Screen to use as the TV", value, *PICTURE);
     for d in &s.snap.screens {
         let id = d.id.clone();
         m = m.item(MenuItem::new(format!("{}, {}", d.name, size(d))).key(id.clone()).checked(d.id == s.cfg.tv).on_select(move |a: &mut App| {
@@ -519,7 +555,7 @@ fn sound_word(s: &App, k: &Kit, l: Light, layer: &mut Vec<El>) -> El {
         Some(o) if o.is_empty() => "choose an output",
         Some(o) => short(o),
     };
-    let mut m = word(s, l, "sound-word", "Where the sound goes", value, *SOUND);
+    let mut m = word(s, l.ink, Underline::Usual, "sound-word", "Where the sound goes", value, *SOUND);
     let tv_name = the_tv(s).map(|d| d.name.clone());
     for o in s.outputs() {
         let of_tv = o == c.tv_audio || (c.tv_audio.is_empty() && tv_name.as_ref().is_some_and(|n| o.starts_with(n)));
@@ -543,6 +579,8 @@ fn buttons(s: &App, l: Light, n: Now) -> El {
     let action: Option<(&str, fn() -> Cmd)> = match n {
         Now::Looking | Now::NoTv => None,
         Now::Playing => Some(("Close Big Picture", || Cmd::Close)),
+        Now::GameOnly => Some(("Put everything back now", || Cmd::End(End::Desk))),
+        Now::Waiting => Some(("Stay on this screen", || Cmd::StayHere)),
         Now::AlreadyOpen => Some(("Move it to the TV", || Cmd::Start)),
         Now::TvGone if s.snap.big_picture.is_some() => Some(("Look again", || Cmd::Start)),
         _ => Some(("Open Big Picture", || Cmd::Start)),
@@ -555,6 +593,7 @@ fn buttons(s: &App, l: Light, n: Now) -> El {
     }
     let nav = |key, name| press(key, name, l.ink, 500.0).h(44.0).px(12.0).hover(l.ink.alpha(0.08));
     b.child(el().w(0.0).grow(1.0))
+        .child(nav("games-open", "Games").on_press(crate::games_page::show))
         .child(nav("help-open", "Controller").on_press(|a: &mut App| a.help = true))
         .child(nav("settings-open", "Settings").mr(-12.0).on_press(|a: &mut App| a.settings = true))
 }
@@ -591,8 +630,12 @@ mod tests {
         assert_eq!(now(&cfg, &sn), Now::Ready);
         sn.big_picture = Some("MON".into());
         assert_eq!(now(&cfg, &sn), Now::AlreadyOpen);
+        sn.waiting = true;
+        assert_eq!(now(&cfg, &sn), Now::Waiting);
         sn.active = true;
         assert_eq!(now(&cfg, &sn), Now::Playing);
+        (sn.big_picture, sn.game) = (None, Some("Portal 2".into()));
+        assert_eq!(now(&cfg, &sn), Now::GameOnly);
     }
 
     #[test]

@@ -14,14 +14,16 @@ struct Mode {
 const MODES: &[Mode] = &[
     Mode {
         name: "Anywhere",
-        how: "Hold the Xbox button, then press the other one. Works in Big Picture and on the desktop.",
+        how: "Hold the Xbox button, then press the other one. Works in Big Picture, in games and on the desktop.",
         keys: &[
-            ("Xbox + A", "Go to the desktop, or back to Big Picture"),
+            ("Hold Xbox", "Open the panel: where you are, the sound, the battery and the time. With Big Picture closed, keep holding to open it"),
+            ("Xbox + A", "Go to the desktop, or back to the game or Big Picture"),
             ("Xbox + X", "Switch sound between TV and headset"),
             ("Xbox + Left stick", "Volume up and down, next and previous track"),
             ("Xbox + Menu", "Switch to the last window"),
             ("Xbox + View", "Steam's own keyboard"),
             ("Xbox + Y", "Turn the controller off"),
+            ("Xbox + B", "End the session: back to the desk, sleep or turn off"),
             ("Your shortcuts", "Xbox + D-pad, B, LT or a right stick press. Choose what they do in the settings"),
         ],
     },

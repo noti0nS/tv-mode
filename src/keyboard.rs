@@ -4,6 +4,7 @@
 //! It never takes focus: text goes to whatever window was in front. Steam also turns the controller
 //! into a mouse on the desktop, so while this is open the input Steam makes up is dropped.
 use crate::config::KeyboardLook;
+use crate::overlay::{bitmap, pump, rect, rgba};
 use crate::{note, sys};
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -442,13 +443,13 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
 
 /// The hooks, on a thread that does nothing else: Windows lets input through, and in time removes
 /// the hook, when the answer is late, and drawing or asking for controllers can take a while.
-struct Hooks {
+pub struct Hooks {
     thread: Option<std::thread::JoinHandle<()>>,
     id: u32,
 }
 
 impl Hooks {
-    fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let (ready, started) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -485,13 +486,6 @@ impl Drop for Hooks {
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(h, msg, wp, lp) }
-}
-
-fn pump() {
-    let mut m = MSG::default();
-    while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
-        unsafe { DispatchMessageW(&m) };
-    }
 }
 
 unsafe fn run(pad: Pad) -> Result<()> {
@@ -532,19 +526,36 @@ unsafe fn run(pad: Pad) -> Result<()> {
             remember(view.look());
         }
         let _ = ShowWindow(view.window, SW_HIDE);
-        // Steam reads the same buttons a moment apart: keep blocking until every button is let go
-        // and Steam is done with it, but not for ever if one is stuck.
-        let closed = Instant::now();
-        let mut free = closed;
-        while free.elapsed() < Duration::from_millis(200) && closed.elapsed() < Duration::from_secs(3) {
-            MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
-            pump();
-            if read_pad().is_some_and(|p| p.buttons != 0 || p.triggers != [false; 2]) {
-                free = Instant::now();
-            }
-        }
+        let_go();
         Ok(())
     }
+}
+
+/// Steam reads the same buttons a moment apart: wait until every button is let go and Steam is done
+/// with it, but not for ever if one is stuck. The hooks go only after this.
+pub fn let_go() {
+    let closed = Instant::now();
+    let mut free = closed;
+    while free.elapsed() < Duration::from_millis(200) && closed.elapsed() < Duration::from_secs(3) {
+        crate::overlay::rest(10);
+        if read_pad().is_some_and(|p| p.buttons != 0 || p.triggers != [false; 2]) {
+            free = Instant::now();
+        }
+    }
+}
+
+/// How full the emptiest connected controller is, 0 to 3. None with a cable, or when it does not say.
+pub fn battery() -> Option<u8> {
+    let found = FOUND.lock().unwrap_or_else(|e| e.into_inner()).0;
+    (0..4u32)
+        .filter(|i| found & 1 << i != 0)
+        .filter_map(|i| {
+            let mut b = XINPUT_BATTERY_INFORMATION::default();
+            let rc = unsafe { XInputGetBatteryInformation(i, BATTERY_DEVTYPE_GAMEPAD, &mut b) };
+            let known = b.BatteryType == BATTERY_TYPE_ALKALINE || b.BatteryType == BATTERY_TYPE_NIMH;
+            (rc == 0 && known).then_some(b.BatteryLevel.0)
+        })
+        .min()
 }
 
 const WIDTH: f32 = 1060.0;
@@ -582,17 +593,9 @@ impl Drop for View {
     }
 }
 
-fn rgba(rgb: u32, a: f32) -> D2D1_COLOR_F {
-    let f = |shift: u32| ((rgb >> shift) & 0xff) as f32 / 255.0;
-    D2D1_COLOR_F { r: f(16), g: f(8), b: f(0), a }
-}
 const AMBER: u32 = 0xffb45c;
 const INK: u32 = 0xededef;
 const DARK: u32 = 0x1a1108;
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
-}
 
 fn work_area(monitor: HMONITOR) -> RECT {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -620,27 +623,6 @@ fn inside(area: RECT, at: POINT, size: SIZE) -> POINT {
     }
 }
 
-/// A bitmap to draw into, chosen into `dc`.
-unsafe fn canvas(dc: HDC, size: SIZE) -> Result<HBITMAP> {
-    unsafe {
-        let header = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: size.cx,
-                biHeight: -size.cy,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(None, &header, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        SelectObject(dc, bitmap.into());
-        Ok(bitmap)
-    }
-}
-
 impl View {
     unsafe fn new(look: KeyboardLook) -> Result<Self> {
         unsafe {
@@ -665,7 +647,7 @@ impl View {
             let window = CreateWindowExW(style, class, w!("TV Mode keyboard"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
 
             let dc = CreateCompatibleDC(None);
-            let bitmap = canvas(dc, size)?;
+            let bitmap = bitmap(dc, size)?.0;
 
             // Drawn by the processor: it changes only when a stick moves to another key.
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -710,7 +692,7 @@ impl View {
                 self.scale = scale;
                 self.size = SIZE { cx: (WIDTH * scale) as i32, cy: (HEIGHT * scale) as i32 };
                 let old = self.bitmap;
-                self.bitmap = canvas(self.dc, self.size)?;
+                self.bitmap = bitmap(self.dc, self.size)?.0;
                 let _ = DeleteObject(old.into());
                 self.target.SetDpi(96.0 * scale, 96.0 * scale);
             }

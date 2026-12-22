@@ -1,12 +1,19 @@
 //! The Windows side: screens, sound outputs, the Big Picture window and sign-in start.
+use crate::config::Mode;
 use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
 use windows::Win32::Devices::Display::*;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
+use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, PCWSTR, PWSTR, interface, w};
@@ -29,6 +36,9 @@ impl Screen {
     pub fn main(&self) -> bool {
         self.x == 0 && self.y == 0
     }
+    pub fn rect(&self) -> RECT {
+        RECT { left: self.x, top: self.y, right: self.x + self.w, bottom: self.y + self.h }
+    }
     fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
@@ -37,15 +47,19 @@ impl Screen {
 type Layout = (Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>);
 
 fn layout() -> Result<Layout, String> {
+    paths(QDC_ONLY_ACTIVE_PATHS)
+}
+
+fn paths(which: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Layout, String> {
     unsafe {
         let (mut np, mut nm) = (0u32, 0u32);
-        let rc = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm);
+        let rc = GetDisplayConfigBufferSizes(which, &mut np, &mut nm);
         if rc != ERROR_SUCCESS {
             return Err(format!("Could not read the screens (code {}).", rc.0));
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-        let rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None);
+        let rc = QueryDisplayConfig(which, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None);
         if rc != ERROR_SUCCESS {
             return Err(format!("Could not read the screens (code {}).", rc.0));
         }
@@ -109,28 +123,160 @@ pub fn screens() -> Result<Vec<Screen>, String> {
 /// Moves every screen in one step. The one placed at 0,0 becomes the main screen.
 /// Does nothing when the connected screens are not the ones named.
 pub fn arrange(to: &[(String, i32, i32)]) -> Result<(), String> {
-    let (paths, mut modes) = layout()?;
-    let mut changed = false;
-    for (id, _, i) in describe_all(&paths).into_iter().flatten() {
-        let Some((_, x, y)) = to.iter().find(|t| t.0 == id) else { return Ok(()) };
+    set_layout(to, false, SDC_APPLY | SDC_SAVE_TO_DATABASE)
+}
+
+/// The same, and stops using the screens that are not named.
+pub fn arrange_only(to: &[(String, i32, i32)]) -> Result<(), String> {
+    set_layout(to, true, SDC_APPLY | SDC_SAVE_TO_DATABASE)
+}
+
+fn set_layout(to: &[(String, i32, i32)], only: bool, how: SET_DISPLAY_CONFIG_FLAGS) -> Result<(), String> {
+    let (all, mut modes) = layout()?;
+    let (mut keep, mut changed) = (Vec::new(), false);
+    for (path, screen) in all.iter().zip(describe_all(&all)) {
+        let place = screen.and_then(|(id, _, i)| to.iter().find(|t| t.0 == id).map(|t| (t.1, t.2, i)));
+        let Some((x, y, i)) = place else {
+            if only {
+                changed = true;
+                continue;
+            }
+            return Ok(());
+        };
+        keep.push(*path);
         let Some(m) = modes.get_mut(i) else { continue };
         let pos = unsafe { &mut m.Anonymous.sourceMode.position };
-        changed |= pos.x != *x || pos.y != *y;
-        (pos.x, pos.y) = (*x, *y);
+        changed |= pos.x != x || pos.y != y;
+        (pos.x, pos.y) = (x, y);
     }
-    if !changed {
+    if !changed || keep.is_empty() {
         return Ok(());
     }
-    let flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES;
-    match unsafe { SetDisplayConfig(Some(&paths), Some(&modes), flags) } {
+    let flags = how | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+    match unsafe { SetDisplayConfig(Some(&keep), Some(&modes), flags) } {
         0 => Ok(()),
         rc => Err(format!("Windows refused the screen change (code {rc}).")),
     }
 }
 
+/// Whether a screen is plugged in and on, even if Windows is not using it.
+pub fn connected(id: &str) -> bool {
+    let (model, place) = id.split_once('#').map_or((id, None), |(m, p)| (m, Some(p)));
+    let Ok((all, _)) = paths(QDC_ALL_PATHS) else { return false };
+    let mut seen = Vec::new();
+    // Each screen is listed once for every way to feed it.
+    all.iter().filter(|p| p.targetInfo.targetAvailable.as_bool()).any(|p| {
+        let target = (p.targetInfo.adapterId.LowPart, p.targetInfo.id);
+        if seen.contains(&target) {
+            return false;
+        }
+        seen.push(target);
+        describe(p).is_some_and(|d| d.0 == model && place.is_none_or(|p| p == d.1))
+    })
+}
+
 /// Asks Windows to use every connected screen, for a TV that is plugged in but unused.
 pub fn extend() {
     unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+}
+
+// ---------- The picture on one screen ----------
+
+fn path_of(id: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    let (all, _) = layout().ok()?;
+    let at = describe_all(&all).iter().position(|s| s.as_ref().is_some_and(|s| s.0 == id))?;
+    all.get(at).copied()
+}
+
+/// The name the older display calls use, such as `\\\\.\\DISPLAY1`.
+fn device_of(id: &str) -> Option<HSTRING> {
+    let path = path_of(id)?;
+    let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    s.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    s.header.size = size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    s.header.adapterId = path.sourceInfo.adapterId;
+    s.header.id = path.sourceInfo.id;
+    (unsafe { DisplayConfigGetDeviceInfo(&mut s.header) } == 0).then(|| HSTRING::from(wide(&s.viewGdiDeviceName)))
+}
+
+fn read_mode(device: &HSTRING, which: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
+    let mut d = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    unsafe { EnumDisplaySettingsExW(device, which, &mut d, ENUM_DISPLAY_SETTINGS_FLAGS(0)) }.as_bool().then_some(d)
+}
+
+fn mode_of(d: &DEVMODEW) -> Mode {
+    Mode { w: d.dmPelsWidth, h: d.dmPelsHeight, hz: d.dmDisplayFrequency }
+}
+
+pub fn mode(id: &str) -> Option<Mode> {
+    read_mode(&device_of(id)?, ENUM_CURRENT_SETTINGS).map(|d| mode_of(&d))
+}
+
+/// What the screen can show, best first: only the usual sizes in the shape of its largest picture.
+pub fn modes(id: &str) -> Vec<Mode> {
+    let Some(device) = device_of(id) else { return Vec::new() };
+    worth_showing((0..).map_while(|i| read_mode(&device, ENUM_DISPLAY_SETTINGS_MODE(i))).map(|d| mode_of(&d)).collect())
+}
+
+fn worth_showing(mut all: Vec<Mode>) -> Vec<Mode> {
+    let Some(top) = all.iter().max_by_key(|m| m.w * m.h).copied() else { return all };
+    let shape = |m: &Mode| m.w as f32 / m.h as f32;
+    all.retain(|m| (m.h == top.h || [720, 1080, 1440, 2160].contains(&m.h)) && m.hz >= 50 && (shape(m) - shape(&top)).abs() < 0.02);
+    all.sort_by_key(|m| std::cmp::Reverse((m.w, m.h, m.hz)));
+    all.dedup();
+    // 59 and 60, or 119 and 120, are two names for nearly the same thing.
+    let twins = all.clone();
+    all.retain(|m| !twins.contains(&Mode { hz: m.hz + 1, ..*m }));
+    all
+}
+
+/// Until it is changed again. Windows does not keep it for the next time it starts.
+pub fn set_mode(id: &str, to: Mode) -> Result<(), String> {
+    let device = device_of(id).ok_or("The TV was not found.")?;
+    let mut d = read_mode(&device, ENUM_CURRENT_SETTINGS).ok_or("Could not read the picture on the TV.")?;
+    if mode_of(&d) == to {
+        return Ok(());
+    }
+    (d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency) = (to.w, to.h, to.hz);
+    d.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    let ok = unsafe {
+        ChangeDisplaySettingsExW(&device, Some(&d), None, CDS_TEST, None) == DISP_CHANGE_SUCCESSFUL
+            && ChangeDisplaySettingsExW(&device, Some(&d), None, CDS_TYPE(0), None) == DISP_CHANGE_SUCCESSFUL
+    };
+    ok.then_some(()).ok_or_else(|| format!("The TV did not accept {to}."))
+}
+
+/// Whether HDR is on. None when the screen has none.
+pub fn hdr(id: &str) -> Option<bool> {
+    let path = path_of(id)?;
+    let mut c = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO::default();
+    c.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+    c.header.size = size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32;
+    c.header.adapterId = path.targetInfo.adapterId;
+    c.header.id = path.targetInfo.id;
+    let read = unsafe { DisplayConfigGetDeviceInfo(&mut c.header) } == 0;
+    let bits = unsafe { c.Anonymous.value };
+    // The first bit: it can. The second: it is on.
+    (read && bits & 1 != 0).then_some(bits & 2 != 0)
+}
+
+pub fn set_hdr(id: &str, on: bool) -> Result<(), String> {
+    match hdr(id) {
+        None => return Err("The TV has no HDR, or it is off in the TV's own menu.".into()),
+        Some(now) if now == on => return Ok(()),
+        _ => {}
+    }
+    let path = path_of(id).ok_or("The TV was not found.")?;
+    let mut c = DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE::default();
+    c.header.r#type = DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE;
+    c.header.size = size_of::<DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE>() as u32;
+    c.header.adapterId = path.targetInfo.adapterId;
+    c.header.id = path.targetInfo.id;
+    c.Anonymous.value = on as u32;
+    match unsafe { DisplayConfigSetDeviceInfo(&c.header) } {
+        0 => Ok(()),
+        rc => Err(format!("Windows refused to change HDR (code {rc}).")),
+    }
 }
 
 // ---------- Sound ----------
@@ -225,9 +371,26 @@ pub fn set_default_output(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How loud the current output is, in percent. Muted counts as 0.
+pub fn volume() -> Option<u8> {
+    unsafe {
+        let d = devices().ok()?.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        let v: IAudioEndpointVolume = d.Activate(CLSCTX_ALL, None).ok()?;
+        let loud = v.GetMasterVolumeLevelScalar().ok()?;
+        Some(if v.GetMute().is_ok_and(|m| m.as_bool()) { 0 } else { (loud * 100.0).round() as u8 })
+    }
+}
+
 // ---------- Big Picture ----------
 
-fn process_name(pid: u32) -> Option<String> {
+/// A window or a controller is standing in for the real one, to try things out: the PC is never
+/// put to sleep or turned off then.
+pub fn trying_out() -> bool {
+    std::env::var_os("TV_MODE_TEST_WINDOW").is_some()
+}
+
+/// The full path of a running program.
+pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 512];
@@ -235,8 +398,12 @@ fn process_name(pid: u32) -> Option<String> {
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n);
         let _ = CloseHandle(h);
         ok.ok()?;
-        String::from_utf16_lossy(&buf[..n as usize]).rsplit('\\').next().map(str::to_lowercase)
+        Some(String::from_utf16_lossy(&buf[..n as usize]))
     }
+}
+
+fn process_name(pid: u32) -> Option<String> {
+    process_path(pid)?.rsplit('\\').next().map(str::to_lowercase)
 }
 
 /// `TV_MODE_TEST_WINDOW` names a stand-in window, to test opening and closing without Steam.
@@ -294,15 +461,14 @@ pub fn minimized(h: HWND) -> bool {
     unsafe { IsIconic(h).as_bool() }
 }
 
-/// Steps out to the desktop when Big Picture is in front, and back to it otherwise. It stays open.
-pub fn switch_desktop(h: HWND) {
+pub fn minimize(h: HWND) {
     unsafe {
-        if !minimized(h) && GetForegroundWindow() == h {
-            let _ = ShowWindowAsync(h, SW_MINIMIZE);
-        } else {
-            bring_back(h);
-        }
+        let _ = ShowWindowAsync(h, SW_MINIMIZE);
     }
+}
+
+pub fn in_front(h: HWND) -> bool {
+    unsafe { GetForegroundWindow() == h }
 }
 
 pub fn bring_back(h: HWND) {
@@ -310,15 +476,62 @@ pub fn bring_back(h: HWND) {
         if minimized(h) {
             let _ = ShowWindowAsync(h, SW_RESTORE);
         }
+        may_take_the_front();
         let _ = SetForegroundWindow(h);
     }
 }
 
+/// Windows lets a program bring a window to the front only if it had the last input. An empty
+/// mouse event counts and moves nothing.
+pub fn may_take_the_front() {
+    unsafe {
+        let nudge = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+        SendInput(&[nudge], size_of::<INPUT>() as i32);
+        let _ = AllowSetForegroundWindow(u32::MAX);
+    }
+}
+
+// ---------- The end ----------
+
+/// Only says what it would do while trying things out.
+fn for_real(what: &str) -> bool {
+    if trying_out() {
+        eprintln!("trying out: {what}");
+    }
+    !trying_out()
+}
+
+pub fn sleep() {
+    if for_real("sleep") {
+        std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
+    }
+}
+
+/// As Turn off in the Start menu: a program with something unsaved can still ask.
+pub fn turn_off() {
+    if for_real("turn off") {
+        let _ = std::process::Command::new("shutdown.exe").args(["/s", "/t", "0"]).creation_flags(0x0800_0000).spawn();
+    }
+}
+
+/// The time, as Windows writes it, without seconds.
+pub fn clock() -> String {
+    let mut buf = [0u16; 32];
+    let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, None, PCWSTR::null(), Some(&mut buf)) };
+    String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
+}
+
 pub fn open_big_picture() {
+    if !for_real("open Big Picture") {
+        return;
+    }
     unsafe { ShellExecuteW(None, w!("open"), w!("steam://open/bigpicture"), None, None, SW_SHOWNORMAL) };
 }
 
 pub fn close_big_picture() {
+    if !for_real("close Big Picture") {
+        return;
+    }
     unsafe { ShellExecuteW(None, w!("open"), w!("steam://close/bigpicture"), None, None, SW_SHOWNORMAL) };
 }
 
@@ -368,6 +581,27 @@ mod tests {
         assert_eq!(steady("3 - Smart TV Pro (AMD High Definition Audio Device)"), "Smart TV Pro (AMD High Definition Audio Device)");
         assert_eq!(steady("Speakers (2- JBL Quantum 360 Wireless Game)"), "Speakers (JBL Quantum 360 Wireless Game)");
         assert_eq!(steady("Speakers"), "Speakers");
+    }
+
+    #[test]
+    fn only_the_useful_pictures_are_offered() {
+        let m = |w, h, hz| Mode { w, h, hz };
+        let all = vec![m(800, 600, 60), m(1920, 1080, 59), m(1920, 1080, 60), m(1920, 1080, 60), m(3840, 2160, 60), m(3840, 2160, 119), m(3840, 2160, 120), m(1920, 1200, 60), m(1920, 1080, 24), m(1600, 900, 60)];
+        assert_eq!(worth_showing(all), [m(3840, 2160, 120), m(3840, 2160, 60), m(1920, 1080, 60)]);
+        assert!(worth_showing(Vec::new()).is_empty());
+    }
+
+    /// Asks Windows whether it would accept the change. Nothing on the screens changes.
+    #[test]
+    #[ignore = "needs two screens"]
+    fn windows_accepts_using_one_screen_fewer() {
+        let all = screens().unwrap();
+        assert!(all.len() > 1, "{all:?}");
+        assert!(all.iter().all(|s| connected(&s.id)) && !connected("NOPE"));
+        for s in &all {
+            println!("{} {:?} hdr {:?} {:?}", s.name, mode(&s.id), hdr(&s.id), modes(&s.id));
+            set_layout(&[(s.id.clone(), 0, 0)], true, SDC_VALIDATE).unwrap();
+        }
     }
 
     #[test]

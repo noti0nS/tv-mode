@@ -84,6 +84,17 @@ Tell the person which screen looks like the TV and which outputs look like the T
 | `tv_audio`, `headset_audio` | The `name` of an output from `--devices`, copied exactly |
 | `theme` | Colours of the window: `System` (as Windows is set, also when left out), `Light` or `Dark` |
 
+What TV Mode does by itself on the sofa is under `sofa`, and all of it is on when left out. Write only what the person wants changed:
+
+```json
+"sofa": { "ending": "Desk", "follow_headset": false }
+```
+
+- On or off: `hold_start` (hold Xbox to open Big Picture), `wait_tv`, `cover` (the screen shown while things move), `panel` (holding Xbox), `bring_games`, `come_back` (after the TV blinks), `follow_headset`, `battery`, `say_problems`.
+- `ending` is what Xbox + B does: `Ask`, `Desk`, `Sleep` or `Off`. Their own shortcut on `B` comes first.
+
+Each game's own picture and sound (`games`) is easier to choose in the program, under **Games**.
+
 The person can also have their own controller shortcuts. Ask whether they want any, such as a program they open often. Add `shortcuts` to the same file:
 
 ```json
@@ -133,7 +144,7 @@ Then ask the person to do these, since only they can see and press them:
 
 1. In the window, check that the picture goes to the TV and where the sound goes. In **Settings**, check the two outputs under **Sound**, and turn on **Start with Windows** if they want it. Do not write that registry entry yourself.
 2. Open Big Picture. It should move to the TV.
-3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back.
+3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back. Hold **Xbox**: the panel opens, and closes when it is let go.
 4. On the desktop, press **Y** with a text box selected: the floating keyboard opens.
 
 Finish by telling them the buttons (README.md, "Controller") and that **Controller** in the program lists them all.
@@ -147,7 +158,11 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
 | One of their own shortcuts does nothing | Open **Your shortcuts** and press **Try**. If that works, the controller is not reporting its Xbox button: use XInput mode |
 | One of their own shortcuts also brings Big Picture to the front | Their Steam layout is from 0.1.0, so Steam sees only the Xbox button. Run `Apply-SteamLayout.ps1` again |
+| Holding Xbox does nothing | The controller is not reporting its Xbox button (use XInput mode), or **Panel on the Xbox button** is off in **Settings**, **On the sofa** |
+| The panel or a notice does not show over a game | The game is in exclusive full screen. Choose borderless in its settings |
+| A game stays on the monitor | Same: it keeps its own screen. Choose the TV in the game's picture settings |
 | "Another program is using one of these shortcuts" | Something else holds Ctrl+Alt+F5, F6, F7 or F8. The controller buttons send those keys, so close it or change its shortcut |
+| "The TV is not answering yet" | It is off. Big Picture moves by itself if it answers within 2 minutes |
 | "... is not connected" | That TV or headset is off. Turn it on and try again |
 | "Choose which screen is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
 | "Big Picture is already open" | It was open before TV Mode. Press **Move it to the TV** |
@@ -161,6 +176,8 @@ It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mod
 - Rust and [Rune](https://github.com/anomalyco/rune), Windows only. README.md, "Build" and "Code", has the commands and what each file does.
 - Run `cargo test` before finishing. Check the look in both themes with `--scene <name> --theme light --snap out.png` (and `--theme dark`), which opens no window and does not disturb a running copy.
 - Rune's revision is pinned, and its patches in `Cargo.toml` must use the same one.
+- What shows on the TV is drawn by `src/overlay.rs`, not by Rune. Check it with `--overlay <name> out.bmp`.
+- To try a session without touching Steam, screens or sound: a copy in a scratch folder, with `make_main` off and `sound` on `Leave`, and the `TV_MODE_TEST_...` variables in README.md, "Code".
 - Never end a running TV Mode that has a `before.json` beside it: Big Picture is on the TV and the screens have not been put back.
 - Try changes to `steam/Apply-SteamLayout.ps1` with `-OutDir`, or with `-SteamDir` pointing to a copy. Do not restart someone's Steam to test.
 - `.ps1` files must work in Windows PowerShell 5.1 and stay plain ASCII. `tools/Package.ps1` is the exception: it needs PowerShell 7.

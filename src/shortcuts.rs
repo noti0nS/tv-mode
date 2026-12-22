@@ -1,14 +1,13 @@
 //! Your own shortcuts: the Xbox button held with another one opens a program or does something.
 //! The controller is read directly, so changing them never touches Steam.
-use crate::engine::Cmd;
-use crate::{keyboard, note, sys};
+use crate::engine::{Cmd, Press};
+use crate::{ending, keyboard, note, sys};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Input::XboxController::*;
@@ -101,7 +100,7 @@ pub struct Shortcut {
 
 // ---------- Watching the controller ----------
 
-/// Nothing is read while there are no shortcuts.
+/// Nothing is read while the controller has nothing to do here.
 pub static WANTED: AtomicBool = AtomicBool::new(false);
 
 /// The button pressed between two readings while the Xbox button is held.
@@ -112,17 +111,80 @@ fn pressed(was: &keyboard::Pad, now: &keyboard::Pad) -> Option<Button> {
     BUTTONS.iter().map(|b| b.0).find(|b| b.held(now) && !b.held(was))
 }
 
+/// How long the Xbox button is held by itself before the panel opens, and before Big Picture does.
+const HELD: Duration = Duration::from_millis(500);
+const HELD_LONG: Duration = Duration::from_secs(2);
+
+/// Follows the Xbox button from when it goes down to when it comes up.
+#[derive(Default)]
+struct Hold {
+    since: Option<Instant>,
+    /// It has been held long enough to mean something.
+    told: bool,
+    /// The longer hold was told as well, or no longer counts.
+    done: bool,
+}
+
+impl Hold {
+    /// What happened between two readings. A button held with it from the start makes it a shortcut,
+    /// and the press that turns the controller on is not a hold.
+    fn step(&mut self, was: Option<&keyboard::Pad>, now: Option<&keyboard::Pad>, at: Instant) -> Option<Cmd> {
+        let down = |p: &keyboard::Pad| p.buttons & keyboard::XBOX != 0;
+        let Some(pad) = now.filter(|p| down(p)) else {
+            let told = std::mem::take(self).told;
+            return told.then_some(if now.is_some() { Cmd::LetGo } else { Cmd::Lost });
+        };
+        let others = pad.buttons & !keyboard::XBOX != 0 || pad.triggers != [false; 2];
+        if was.is_some_and(|w| !down(w)) {
+            *self = Hold { since: (!others).then_some(at), ..Hold::default() };
+        }
+        let since = self.since?;
+        if !self.told {
+            if others {
+                self.since = None;
+            } else if at.duration_since(since) >= HELD {
+                self.told = true;
+                return Some(Cmd::Held);
+            }
+            return None;
+        }
+        self.done |= others;
+        let went = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| pad.buttons & b.0 != 0 && was.is_some_and(|w| w.buttons & b.0 == 0);
+        if went(XINPUT_GAMEPAD_A) {
+            return Some(Cmd::Pressed(Press::A));
+        }
+        if went(XINPUT_GAMEPAD_X) {
+            return Some(Cmd::Pressed(Press::X));
+        }
+        if !self.done && at.duration_since(since) >= HELD_LONG {
+            self.done = true;
+            return Some(Cmd::HeldLong);
+        }
+        None
+    }
+}
+
 pub fn watch(tx: Sender<Cmd>) {
     std::thread::spawn(move || {
         let mut was: Option<keyboard::Pad> = None;
+        let mut hold = Hold::default();
         loop {
+            // The keyboard and the question at the end have the controller to themselves.
+            let busy = keyboard::is_open() || ending::is_open();
             let now = if WANTED.load(SeqCst) { keyboard::read_pad() } else { None };
-            if let (Some(was), Some(now)) = (&was, &now)
-                && let Some(b) = pressed(was, now)
-                && !keyboard::is_open()
-                && tx.send(Cmd::Run(b)).is_err()
-            {
-                return;
+            let held = if busy {
+                std::mem::take(&mut hold).told.then_some(Cmd::Lost)
+            } else {
+                hold.step(was.as_ref(), now.as_ref(), Instant::now())
+            };
+            let own = match (&was, &now) {
+                (Some(was), Some(now)) if !busy => pressed(was, now).map(Cmd::Run),
+                _ => None,
+            };
+            for cmd in [held, own].into_iter().flatten() {
+                if tx.send(cmd).is_err() {
+                    return;
+                }
             }
             // Asking for a controller that is not there is slow, so ask less often.
             std::thread::sleep(Duration::from_millis(if now.is_some() { 12 } else { 1000 }));
@@ -161,7 +223,7 @@ pub fn run(s: &Shortcut) {
                     let _ = LockWorkStation();
                 }
                 Task::Sleep => {
-                    std::thread::spawn(|| SetSuspendState(false, false, false));
+                    sys::sleep();
                 }
                 Task::BigPicture | Task::Keyboard => {}
             }
@@ -169,14 +231,10 @@ pub fn run(s: &Shortcut) {
     }
 }
 
-fn open(target: String, name: String) {
+pub fn open(target: String, name: String) {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        // Windows lets a program bring a window to the front only if it had the last input. An empty
-        // mouse event counts and moves nothing.
-        let nudge = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
-        SendInput(&[nudge], size_of::<INPUT>() as i32);
-        let _ = AllowSetForegroundWindow(u32::MAX);
+        sys::may_take_the_front();
         let file = HSTRING::from(target.as_str());
         // Some programs look for their files in the folder they start in.
         let folder = std::path::Path::new(&target).parent().filter(|p| p.is_absolute()).map(|p| HSTRING::from(p.as_os_str()));
@@ -338,6 +396,42 @@ mod tests {
         assert_eq!(pressed(&pad(up), &pad(x | up)), None);
         let lt = keyboard::Pad { buttons: x, triggers: [true, false], ..Default::default() };
         assert_eq!(pressed(&pad(x), &lt), Some(Button::LT));
+    }
+
+    #[test]
+    fn the_xbox_button_by_itself_is_a_hold() {
+        // Each step: milliseconds, buttons (None: the controller is gone), and what comes out.
+        let run = |first: Option<u16>, steps: &[(u64, Option<u16>, &str)]| {
+            let pad = |b: Option<u16>| b.map(|buttons| keyboard::Pad { buttons, ..Default::default() });
+            let (start, mut hold, mut was) = (Instant::now(), Hold::default(), pad(first));
+            for (ms, buttons, want) in steps {
+                let now = pad(*buttons);
+                let got = match hold.step(was.as_ref(), now.as_ref(), start + Duration::from_millis(*ms)) {
+                    None => "",
+                    Some(Cmd::Held) => "held",
+                    Some(Cmd::HeldLong) => "long",
+                    Some(Cmd::Pressed(Press::A)) => "A",
+                    Some(Cmd::Pressed(Press::X)) => "X",
+                    Some(Cmd::LetGo) => "go",
+                    Some(Cmd::Lost) => "lost",
+                    _ => "?",
+                };
+                assert_eq!(got, *want, "at {ms} in {steps:?}");
+                was = now;
+            }
+        };
+        let (no, x) = (Some(0), Some(keyboard::XBOX));
+        let (a, xx) = (Some(keyboard::XBOX | XINPUT_GAMEPAD_A.0), Some(keyboard::XBOX | XINPUT_GAMEPAD_X.0));
+        run(no, &[(0, x, ""), (400, x, ""), (500, x, "held"), (900, x, ""), (2000, x, "long"), (2500, x, ""), (2600, no, "go")]);
+        // A short press is Steam's.
+        run(no, &[(0, x, ""), (300, no, ""), (900, no, "")]);
+        // A shortcut is not a hold.
+        run(no, &[(0, x, ""), (200, a, ""), (300, x, ""), (900, x, ""), (1000, no, "")]);
+        // In the panel, A and X move the cables, and the long hold no longer counts.
+        run(no, &[(0, x, ""), (500, x, "held"), (600, a, "A"), (650, a, ""), (700, x, ""), (800, xx, "X"), (2500, x, ""), (2600, no, "go")]);
+        run(no, &[(0, x, ""), (500, x, "held"), (900, None, "lost"), (1000, x, ""), (2000, x, "")]);
+        // The press that turns the controller on.
+        run(None, &[(100, x, ""), (3000, x, ""), (3100, no, "")]);
     }
 
     #[test]

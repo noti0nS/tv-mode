@@ -1,4 +1,4 @@
-use crate::config::{Config, KeyboardLook, Theme};
+use crate::config::{Config, Ending, KeyboardLook, Sofa, Theme};
 use crate::engine::{Cmd, Snapshot, short};
 use crate::room;
 use crate::steam::{self, Layout, Part};
@@ -20,6 +20,9 @@ pub struct App {
     pub open_menu: Option<&'static str>,
     pub help: bool,
     pub settings: bool,
+    /// The settings for playing away from the desk.
+    pub sofa: bool,
+    pub games: crate::games_page::Page,
     pub shortcuts: crate::shortcut_page::Page,
     pub later: Option<Arc<dyn Fn(Change) + Send + Sync>>,
     pub layout_step: LayoutStep,
@@ -37,7 +40,7 @@ pub enum LayoutStep {
 
 impl App {
     pub fn new() -> Self {
-        Self { cfg: Config::default(), snap: Snapshot::default(), send: None, open_menu: None, help: false, settings: false, shortcuts: Default::default(), later: None, layout_step: LayoutStep::Idle }
+        Self { cfg: Config::default(), snap: Snapshot::default(), send: None, open_menu: None, help: false, settings: false, sofa: false, games: Default::default(), shortcuts: Default::default(), later: None, layout_step: LayoutStep::Idle }
     }
     pub fn tell(&self, c: Cmd) {
         if let Some(s) = &self.send {
@@ -69,17 +72,23 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     });
     let k = &kit();
     let mut layer = Vec::new();
-    let home = !(s.help || s.shortcuts.open || s.settings);
+    let home = !(s.help || s.shortcuts.open || s.settings || s.games.open);
     let ink = if home { room::light(s).ink } else { *INK };
     cx.caption_color(ink);
     let base = if home {
         el().w_full().h_full().child(room::view(s, k, &mut layer))
+    } else if s.games.open {
+        // Its list scrolls by itself, so the game chosen in it stays beside it.
+        let page = col().w_full().max_w(room::SIZE.0).h_full().px(48.0).pb(36.0).child(crate::games_page::view(s, k, &mut layer));
+        col().w_full().h_full().fill(*CANVAS).pt(36.0).items_center().child(page)
     } else {
         let page = |width: f32| col().w_full().max_w(width).px(48.0).pb(36.0);
         let (key, page) = if s.help {
             ("help-page", page(860.0).child(crate::help::view(k)))
         } else if s.shortcuts.open {
             (s.shortcuts.key(), page(860.0).child(crate::shortcut_page::view(s, k)))
+        } else if s.sofa {
+            ("sofa-page", page(room::SIZE.0).child(sofa(s, k)))
         } else {
             ("settings-page", page(room::SIZE.0).child(settings(s, k, &mut layer)))
         };
@@ -118,7 +127,12 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let opens = group("When Big Picture opens")
         .child(setting("Move it to the TV by itself", "Off, it moves only when you ask.", toggle(s.cfg.watch, "Move it to the TV by itself", |a| a.change(|c| c.watch = !c.watch))))
         .child(setting("Make the TV the main screen", "Games usually open on the main screen.", toggle(s.cfg.make_main, "Make the TV the main screen", |a| a.change(|c| c.make_main = !c.make_main))))
-        .child(setting("Put everything back when it closes", "The screens and the sound.", toggle(s.cfg.restore, "Put everything back when it closes", |a| a.change(|c| c.restore = !c.restore))));
+        .child(setting("Put everything back when it closes", "The screens and the sound.", toggle(s.cfg.restore, "Put everything back when it closes", |a| a.change(|c| c.restore = !c.restore))))
+        .child(setting(
+            "On the sofa",
+            "The Xbox button, a TV that is off, games, and what happens by itself.",
+            Button::new("Set up").variant(ButtonVariant::Outline).control_size(ControlSize::Large).help("Set up what happens on the sofa").on_press(|a: &mut App| a.sofa = true).build(k).key("sofa-open"),
+        ));
     let sound = group("Sound")
         .child(setting("TV", "", output(s, k, layer, "tv-output", "TV sound", &s.cfg.tv_audio, |c, v| c.tv_audio = v)))
         .child(setting("Headset", "", output(s, k, layer, "headset-output", "Headset sound", &s.cfg.headset_audio, |c, v| c.headset_audio = v)));
@@ -153,6 +167,78 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             ),
         )
         .child(row().w_full().gap(56.0).items_start().child(half().child(opens).child(app)).child(half().child(sound).child(controller)))
+}
+
+/// What TV Mode does by itself while nobody is at the desk.
+fn sofa(s: &App, k: &Kit) -> El {
+    let c = &s.cfg.sofa;
+    let line = |name: &str, note: &str, on: bool, f: fn(&mut Sofa) -> &mut bool| {
+        setting(name, note, toggle(on, name, move |a| a.change(|c| {
+            let v = f(&mut c.sofa);
+            *v = !*v;
+        })))
+    };
+    let starting = group("Starting")
+        .child(line("Hold Xbox to start", "With Big Picture closed, hold it for 2 seconds.", c.hold_start, |c| &mut c.hold_start))
+        .child(line("Wait for the TV", "Big Picture moves when the TV answers, for up to 2 minutes.", c.wait_tv, |c| &mut c.wait_tv))
+        .child(line("Cover the screens while they change", "Shows what is opening, and hides the blinking.", c.cover, |c| &mut c.cover));
+    let own_b = s.cfg.shortcuts.iter().find(|s| s.button == crate::shortcuts::Button::B);
+    let note = match (own_b, c.ending) {
+        (Some(b), _) => format!("Xbox + B is your own shortcut, {}. Remove it to end the session with it.", b.name),
+        (_, Ending::Ask) => "Shows the choices on the TV: back to the desk, sleep or turn off.".into(),
+        (_, Ending::Desk) => "Closes Big Picture, and puts the screens and the sound back.".into(),
+        (_, Ending::Sleep) => "Puts everything back, then the PC sleeps.".into(),
+        (_, Ending::Off) => "Does nothing.".into(),
+    };
+    let ways = SegmentedControl::new(&["Ask", "Desk", "Sleep", "Off"], Ending::ALL.iter().position(|e| *e == c.ending))
+        .label("Xbox + B")
+        .fit()
+        .on_pick(|a: &mut App, i, _| a.change(|c| c.sofa.ending = Ending::ALL[i]))
+        .build(k)
+        .key("ending");
+    let ending = group("Ending").child(
+        col()
+            .w_full()
+            .py(8.0)
+            .gap(10.0)
+            .child(
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(text("Xbox + B").font(label()).color(*INK))
+                    .child(text(note).key("ending-note").w_full().wrap().font(small()).color(if own_b.is_some() { *WARN } else { *INK_3 })),
+            )
+            .child(row().child(ways)),
+    );
+    let playing = group("While you play")
+        .child(line("Panel on the Xbox button", "Hold it for half a second. Quick presses work as before.", c.panel, |c| &mut c.panel))
+        .child(line("Bring games to the TV", "When one opens on another screen, or behind Big Picture.", c.bring_games, |c| &mut c.bring_games))
+        .child(line("Come back if the TV blinks", "When it reconnects, Big Picture and the game go back to it.", c.come_back, |c| &mut c.come_back))
+        .child(line("Sound follows the headset", "Turn it on and the sound goes there. Turn it off and it goes to the TV.", c.follow_headset, |c| &mut c.follow_headset))
+        .child(line("Controller battery", "A notice on the TV when it is low.", c.battery, |c| &mut c.battery))
+        .child(line("Say what went wrong on the TV", "Not only in this window.", c.say_problems, |c| &mut c.say_problems));
+    let half = || col().w(0.0).grow(1.0).gap(24.0);
+    col()
+        .key("sofa")
+        .w_full()
+        .pt(12.0)
+        .gap(20.0)
+        .child(
+            row()
+                .w_full()
+                .gap(24.0)
+                .center_y()
+                .child(
+                    col()
+                        .w(0.0)
+                        .grow(1.0)
+                        .gap(4.0)
+                        .child(text("On the sofa").font(headline()).color(*INK))
+                        .child(text("What TV Mode does by itself, so you can leave the mouse at the desk.").font(body()).color(*INK_2)),
+                )
+                .child(Button::new("Back").variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.sofa = false).build(k).key("sofa-back")),
+        )
+        .child(row().w_full().gap(56.0).items_start().child(half().child(starting).child(ending)).child(half().child(playing)))
 }
 
 fn group(name: &str) -> El {
@@ -310,7 +396,7 @@ fn shortcut_note(s: &App) -> String {
     if names.is_empty() { "Open a program or do something with Xbox and another button.".into() } else { names.join(", ") }
 }
 
-fn setting(name: &str, note: &str, control: El) -> El {
+pub fn setting(name: &str, note: &str, control: El) -> El {
     let mut words = col().w(0.0).grow(1.0).gap(2.0).child(text(name).font(label()).color(*INK));
     if !note.is_empty() {
         words = words.child(text(note).w_full().wrap().font(small()).color(*INK_3));
@@ -318,7 +404,7 @@ fn setting(name: &str, note: &str, control: El) -> El {
     row().w_full().min_h(56.0).py(8.0).gap(20.0).center_y().child(words).child(control)
 }
 
-fn toggle(on: bool, label: &str, f: impl Fn(&mut App) + 'static) -> El {
+pub fn toggle(on: bool, label: &str, f: impl Fn(&mut App) + 'static) -> El {
     let knob = el().key("knob").w(20.0).h(20.0).radius(10.0).fill(*PANEL).animate_layout();
     let track = row()
         .key(format!("toggle-{label}"))
@@ -399,6 +485,52 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         a.snap.problem = Some(crate::engine::TV_MISSING.into());
         a.snap.big_picture = Some("AUS258A".into());
         a.snap.screens.truncate(1);
+    }),
+    ("waiting-tv", |a| {
+        example(a);
+        a.snap.waiting = true;
+        a.snap.big_picture = Some("AUS258A".into());
+        a.snap.screens.truncate(1);
+    }),
+    ("game-only", |a| {
+        example(a);
+        a.snap.active = true;
+        a.snap.game = Some("Starfall Harbor".into());
+        (a.snap.screens[0].x, a.snap.screens[0].y) = (-1920, 360);
+        (a.snap.screens[1].x, a.snap.screens[1].y) = (0, 0);
+    }),
+    ("games", |a| {
+        example(a);
+        crate::games_page::example(a);
+    }),
+    ("games-usual", |a| {
+        example(a);
+        crate::games_page::example_usual(a);
+    }),
+    ("games-picking", |a| {
+        example(a);
+        crate::games_page::example_picking(a);
+    }),
+    ("games-menu", |a| {
+        example(a);
+        crate::games_page::example(a);
+        a.open_menu = Some("game-picture");
+    }),
+    ("games-none", |a| {
+        example(a);
+        a.games.open = true;
+    }),
+    ("sofa", |a| {
+        example(a);
+        (a.settings, a.sofa) = (true, true);
+    }),
+    ("sofa-own-b", |a| {
+        example(a);
+        (a.settings, a.sofa) = (true, true);
+        crate::shortcut_page::example(a);
+        a.shortcuts.open = false;
+        a.cfg.sofa.panel = false;
+        a.cfg.sofa.ending = Ending::Desk;
     }),
     ("no-tv", |a| {
         example(a);

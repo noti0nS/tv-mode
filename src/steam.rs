@@ -70,7 +70,7 @@ fn own_layouts(cfg: &Path) -> Vec<String> {
 }
 
 /// The text after `"key"` in a VDF file.
-fn value(vdf: &str, key: &str) -> Option<String> {
+pub fn value(vdf: &str, key: &str) -> Option<String> {
     let words: Vec<&str> = vdf.split('"').skip(1).step_by(2).collect();
     let i = words.iter().position(|w| w.eq_ignore_ascii_case(key))?;
     words.get(i + 1).filter(|v| !v.is_empty()).map(|v| v.to_string())
@@ -98,7 +98,7 @@ fn autosaved(configset: &str, app: &str) -> bool {
     entry.is_some_and(|e| e.split_whitespace().collect::<Vec<_>>() == ["{", "\"autosave\"", "\"1\""])
 }
 
-fn steam_dir() -> Option<PathBuf> {
+pub fn steam_dir() -> Option<PathBuf> {
     let path = PathBuf::from(registry_text(w!("Software\\Valve\\Steam"), w!("SteamPath"))?.replace('/', "\\"));
     path.join("steam.exe").exists().then_some(path)
 }
@@ -136,7 +136,7 @@ fn registry_text(key: PCWSTR, name: PCWSTR) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-fn registry_number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
+pub fn registry_number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let mut v = 0u32;
     let mut size = 4u32;
     let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut size)) };
