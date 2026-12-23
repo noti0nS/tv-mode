@@ -163,7 +163,7 @@ impl Canvas {
             if through {
                 style |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
             }
-            let window = CreateWindowExW(style, class, w!("TV Mode"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
+            let window = CreateWindowExW(style, class, w!("Bigger Picture"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
             let dc = CreateCompatibleDC(None);
             let (bitmap, bits) = bitmap(dc, size)?;
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;

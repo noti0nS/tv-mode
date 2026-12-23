@@ -18,7 +18,7 @@ pub struct Release {
     sum: String,
 }
 
-/// Where the search for a newer TV Mode stands.
+/// Where the search for a newer Bigger Picture stands.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Update {
     #[default]
@@ -106,7 +106,7 @@ pub fn fetch(r: &Release) -> Result<PathBuf, String> {
     }
     let pkg = dir.join(ZIP.trim_end_matches(".zip"));
     if !pkg.join("Install.ps1").exists() || !pkg.join("TV Mode.exe").exists() {
-        return Err(t("The download is not a TV Mode package.").into());
+        return Err(t("The download is not a Bigger Picture package.").into());
     }
     Ok(pkg)
 }
@@ -115,11 +115,11 @@ pub fn fetch(r: &Release) -> Result<PathBuf, String> {
 /// `hidden` opens it in the notification area only. If the install fails, this copy opens again.
 pub fn install(pkg: &Path, hidden: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let here = exe.parent().ok_or(t("TV Mode's folder was not found."))?;
+    let here = exe.parent().ok_or(t("Bigger Picture's folder was not found."))?;
     let log = folder().join("install.log");
     let args = if hidden { " -ArgumentList '--background'" } else { "" };
     let command = format!(
-        "'Waiting for TV Mode to close' | Out-File '{log}'; Wait-Process -Id {pid} -Timeout 60 -ErrorAction SilentlyContinue; \
+        "'Waiting for Bigger Picture to close' | Out-File '{log}'; Wait-Process -Id {pid} -Timeout 60 -ErrorAction SilentlyContinue; \
          try {{ & '{script}' -Folder '{here}' -NoPrompt -NoSteamLayout -NoShortcut -NoStart *>> '{log}' }} \
          catch {{ $_.Exception.Message | Out-File -Append '{log}' }}; \
          Start-Process -FilePath '{exe}' -WorkingDirectory '{here}'{args}",
@@ -137,7 +137,7 @@ pub fn install(pkg: &Path, hidden: bool) -> Result<(), String> {
             .creation_flags(flags)
             .spawn()
     };
-    // Out of any job TV Mode was started in, which could end the installer together with TV Mode.
+    // Out of any job Bigger Picture was started in, which could end the installer together with Bigger Picture.
     let started = start(NO_WINDOW | BREAKAWAY).or_else(|_| start(NO_WINDOW));
     started.map(|_| ()).map_err(|e| tf("Could not start the installer: {error}", &[("error", &e.to_string())]))
 }

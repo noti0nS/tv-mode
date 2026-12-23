@@ -45,7 +45,7 @@ impl Ending {
     pub const ALL: [Ending; 4] = [Ending::Ask, Ending::Desk, Ending::Sleep, Ending::Off];
 }
 
-/// What TV Mode does by itself while you are away from the desk.
+/// What Bigger Picture does by itself while you are away from the desk.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sofa {

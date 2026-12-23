@@ -117,7 +117,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .pl(20.0)
             .center_y()
             .window_drag()
-            .child(text("TV Mode").font(label()).color(ink)),
+            .child(text("Bigger Picture").font(label()).color(ink)),
     );
     rune_kit::root(base, layer)
 }
@@ -148,7 +148,7 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .on_pick(|a: &mut App, i, _| a.change(|c| c.theme = Theme::ALL[i]))
         .build(k)
         .key("theme");
-    let app = group("TV Mode")
+    let app = group("Bigger Picture")
         .child(setting(t("Language"), "", language(s, k, layer)))
         .child(setting(t("Theme"), t("System follows Windows."), theme))
         .child(setting(t("Start with Windows"), t("Opens quietly beside the clock."), toggle(s.snap.starts_with_windows, t("Start with Windows"), |a| {
@@ -156,7 +156,7 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             a.snap.starts_with_windows = on;
             a.tell(Cmd::StartWithWindows(on));
         })))
-        .child(setting(t("Update by itself"), t("While Big Picture is closed. TV Mode closes for a moment and opens again."), toggle(s.cfg.auto_update, t("Update by itself"), |a| a.change(|c| c.auto_update = !c.auto_update))))
+        .child(setting(t("Update by itself"), t("While Big Picture is closed. Bigger Picture closes for a moment and opens again."), toggle(s.cfg.auto_update, t("Update by itself"), |a| a.change(|c| c.auto_update = !c.auto_update))))
         .child(update_setting(s, k));
     let controller = group(t("Controller"))
         .child(layout_setting(s, k))
@@ -176,7 +176,7 @@ fn settings(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(row().w_full().gap(56.0).items_start().child(half().child(opens).child(closes).child(sound)).child(half().child(app).child(controller)))
 }
 
-/// What TV Mode does by itself while nobody is at the desk.
+/// What Bigger Picture does by itself while nobody is at the desk.
 fn sofa(s: &App, k: &Kit) -> El {
     let c = &s.cfg.sofa;
     let line = |name: &str, note: &str, on: bool, f: fn(&mut Sofa) -> &mut bool| {
@@ -240,7 +240,7 @@ fn sofa(s: &App, k: &Kit) -> El {
                         .grow(1.0)
                         .gap(4.0)
                         .child(text(t("On the sofa")).font(headline()).color(*INK))
-                        .child(text(t("What TV Mode does by itself, so you can leave the mouse at the desk.")).w_full().wrap().font(body()).color(*INK_2)),
+                        .child(text(t("What Bigger Picture does by itself, so you can leave the mouse at the desk.")).w_full().wrap().font(body()).color(*INK_2)),
                 )
                 .child(Button::new(t("Back")).variant(ButtonVariant::Contrast).control_size(ControlSize::Large).on_press(|a: &mut App| a.sofa = false).build(k).key("sofa-back")),
         )
@@ -279,7 +279,7 @@ fn layout_setting(s: &App, k: &Kit) -> El {
         (_, Layout::NoSteam) => (t("Steam was not found on this PC.").to_string(), true, el()),
         (_, Layout::NoAccount) => (t("Sign in to Steam once, then install it here.").to_string(), true, el()),
         (_, Layout::Found(_, own)) if !own.is_empty() && missing.is_empty() => (
-            tf("{name} has a layout of its own in Steam, used in place of TV Mode's, so Xbox + A does something else.", &[("name", &listed(&own.iter().map(String::as_str).collect::<Vec<_>>()))]),
+            tf("{name} has a layout of its own in Steam, used in place of Bigger Picture's, so Xbox + A does something else.", &[("name", &listed(&own.iter().map(String::as_str).collect::<Vec<_>>()))]),
             true,
             install(t("Install")),
         ),
@@ -290,7 +290,7 @@ fn layout_setting(s: &App, k: &Kit) -> El {
             install(t("Install")),
         ),
         _ => (
-            tf("From an older TV Mode for {kinds} controllers: Xbox + B and your own shortcuts do not work in Big Picture.", &[("kinds", &listed(&old))]),
+            tf("From an older Bigger Picture for {kinds} controllers: Xbox + B and your own shortcuts do not work in Big Picture.", &[("kinds", &listed(&old))]),
             true,
             install(t("Update")),
         ),
@@ -329,7 +329,7 @@ fn update_setting(s: &App, k: &Kit) -> El {
             true,
             button(tf("Update to {version}", &[("version", &r.version)]), ButtonVariant::Contrast, || Cmd::Update),
         ),
-        Update::Getting(v) => (tf("Downloading {version}. TV Mode closes and opens again by itself.", &[("version", v)]), false, el()),
+        Update::Getting(v) => (tf("Downloading {version}. Bigger Picture closes and opens again by itself.", &[("version", v)]), false, el()),
         Update::Failed(why, Some(_)) if !s.snap.active && update::installable() => {
             (why.clone(), true, button(t("Try again").into(), ButtonVariant::Outline, || Cmd::Update))
         }
@@ -339,7 +339,7 @@ fn update_setting(s: &App, k: &Kit) -> El {
         .w(0.0)
         .grow(1.0)
         .gap(2.0)
-        .child(text(t("TV Mode version")).font(label()).color(*INK))
+        .child(text(t("Bigger Picture version")).font(label()).color(*INK))
         .child(text(note).key("update-note").w_full().wrap().font(small()).color(if warn { *WARN } else { *INK_3 }));
     row().key("update").w_full().min_h(56.0).py(8.0).gap(20.0).center_y().child(words).child(control)
 }

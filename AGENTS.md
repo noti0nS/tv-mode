@@ -1,6 +1,8 @@
 # Guide for AI assistants
 
-TV Mode is a Windows program that moves Steam Big Picture to a TV, switches the sound, and lets an Xbox-style controller run the desktop. Most people who send you here want it **installed and set up**. That is the first part. Working on the code is the second.
+Bigger Picture is a Windows program that moves Steam Big Picture to a TV, switches the sound, and lets an Xbox-style controller run the desktop. Most people who send you here want it **installed and set up**. That is the first part. Working on the code is the second.
+
+It used to be called TV Mode. The file, folder, process and download names still say so (`TV Mode.exe`, `TVMode`, `TV-Mode-windows-x64.zip`). Keep them: installed copies update by those names.
 
 Talk to the person in their own language. The program follows the language Windows is set to, and speaks English when it does not have that one. Names in this guide are the English ones.
 
@@ -18,7 +20,7 @@ Test-Path 'HKCU:\Software\Valve\Steam'
 Get-Process 'TV Mode' -ErrorAction SilentlyContinue
 ```
 
-It needs 64-bit Windows 10 or 11 and Steam, signed in at least once. If TV Mode is already open, ask the person to right-click its icon beside the clock and choose **Quit**. Do not end the process: quitting puts their screens and sound back.
+It needs 64-bit Windows 10 or 11 and Steam, signed in at least once. If Bigger Picture is already open, ask the person to right-click its icon beside the clock and choose **Quit**. Do not end the process: quitting puts their screens and sound back.
 
 ### 2. Download and check
 
@@ -60,7 +62,7 @@ List what is connected. The TV and the headset must be on:
 }
 ```
 
-Tell the person which screen looks like the TV and which outputs look like the TV and the headset, and have them confirm. Then write `settings.json` beside the program, **while TV Mode is closed** (it overwrites the file when open):
+Tell the person which screen looks like the TV and which outputs look like the TV and the headset, and have them confirm. Then write `settings.json` beside the program, **while Bigger Picture is closed** (it overwrites the file when open):
 
 ```json
 {
@@ -87,7 +89,7 @@ Tell the person which screen looks like the TV and which outputs look like the T
 | `theme` | Colours of the window: `System` (as Windows is set, also when left out), `Light` or `Dark` |
 | `language` | What the program says: `System` (as Windows is set, also when left out), `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `pl`, `tr`, `ru`, `ja`, `ko` or `zh-CN` |
 
-What TV Mode does by itself on the sofa is under `sofa`, and all of it is on when left out. Write only what the person wants changed:
+What Bigger Picture does by itself on the sofa is under `sofa`, and all of it is on when left out. Write only what the person wants changed:
 
 ```json
 "sofa": { "ending": "Desk", "follow_headset": false }
@@ -157,7 +159,7 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | What they see | Cause and fix |
 |---|---|
 | The controller does nothing on the desktop, or Xbox + A only switches Steam's focus | Steam is closed, or the layout is missing for that kind of controller: see **Steam controller layout** in the program, or `--layout` |
-| Xbox + A opens Steam's quick access menu while `--layout` shows `ready` | A layout made in Steam for that one controller replaces TV Mode's. `--layout` lists it under `own_layouts`; `Apply-SteamLayout.ps1` takes it out, with a backup |
+| Xbox + A opens Steam's quick access menu while `--layout` shows `ready` | A layout made in Steam for that one controller replaces Bigger Picture's. `--layout` lists it under `own_layouts`; `Apply-SteamLayout.ps1` takes it out, with a backup |
 | Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
 | One of their own shortcuts does nothing | Open **Your shortcuts** and press **Try**. If that works, the controller is not reporting its Xbox button: use XInput mode |
 | Xbox + B or one of their own shortcuts does nothing in Big Picture, or opens Steam's menu | Their Steam layout is from before 0.5.1 (`--layout` says `old`). In Big Picture, Steam hides the buttons from other programs, so the layout has to send keys. Run `Apply-SteamLayout.ps1` again |
@@ -168,9 +170,9 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | "The TV is not answering yet" | It is off. Big Picture moves by itself if it answers within 2 minutes |
 | "... is not connected" | That TV or headset is off. Turn it on and try again |
 | "Choose which screen is your TV first" | `tv` is empty in `settings.json`; choose it in the window |
-| "Big Picture is already open" | It was open before TV Mode. Press **Move it to the TV** |
+| "Big Picture is already open" | It was open before Bigger Picture. Press **Move it to the TV** |
 | After Big Picture, the wrong screen is the main one or the sound is wrong | It goes back to how things were before, which may have been wrong already. In **Settings**, **When Big Picture closes**, choose the main screen and the sound |
-| An update fails | The reason shows under **TV Mode version** in **Settings**; the installer's output is in `%TEMP%\tv-mode-update\install.log` |
+| An update fails | The reason shows under **Bigger Picture version** in **Settings**; the installer's output is in `%TEMP%\tv-mode-update\install.log` |
 | The floating keyboard ignores the controller | It reads XInput, so the controller must be Xbox-style or in XInput mode |
 
 It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mode.exe" --update` prints the version and any newer one. To remove it, follow the same section.
@@ -183,7 +185,7 @@ It updates itself from GitHub releases (README.md, "Update or remove"). `"TV Mod
 - Rune's revision is pinned, and its patches in `Cargo.toml` must use the same one.
 - What shows on the TV is drawn by `src/overlay.rs`, not by Rune. Check it with `--overlay <name> out.bmp`.
 - To try a session without touching Steam, screens or sound: a copy in a scratch folder, with `make_main` off and `sound` on `Leave`, and the `TV_MODE_TEST_...` variables in README.md, "Code".
-- Never end a running TV Mode that has a `before.json` beside it: Big Picture is on the TV and the screens have not been put back.
+- Never end a running Bigger Picture that has a `before.json` beside it: Big Picture is on the TV and the screens have not been put back.
 - Try changes to `steam/Apply-SteamLayout.ps1` with `-OutDir`, or with `-SteamDir` pointing to a copy. Do not restart someone's Steam to test.
 - `.ps1` files must work in Windows PowerShell 5.1 and stay plain ASCII. `tools/Package.ps1` is the exception: it needs PowerShell 7.
 - To release: raise `version` in `Cargo.toml`, run `pwsh tools/Package.ps1`, tag `v<version>`, and attach the zip and its `.sha256` from `target/package`. Keep both file names: the download links and the updater depend on them. Every installed copy with **Update by itself** on installs a new release within hours, so try the package first.

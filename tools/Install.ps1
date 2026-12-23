@@ -1,4 +1,4 @@
-# Installs or updates TV Mode: copies it to a folder, adds a desktop shortcut and opens it.
+# Installs or updates Bigger Picture: copies it to a folder, adds a desktop shortcut and opens it.
 #   -Folder <path>  where to put it (default: TVMode in your user folder)
 #   -SteamLayout    install the controller buttons in Steam without asking, even if it must close Steam
 #   -NoSteamLayout  leave Steam as it is
@@ -14,7 +14,7 @@ $exe = Join-Path $Folder 'TV Mode.exe'
 
 # Closing it from its icon puts the screens and sound back; ending the process would not.
 if (Get-Process 'TV Mode' -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path -eq $exe }) {
-    throw 'TV Mode is open. Right-click its icon beside the clock, choose Quit, then run this again.'
+    throw 'Bigger Picture is open. Right-click its icon beside the clock, choose Quit, then run this again.'
 }
 
 New-Item -ItemType Directory -Force $Folder | Out-Null
@@ -25,13 +25,28 @@ foreach ($f in 'TV Mode.exe', 'TV Mode.ico', 'Apply-SteamLayout.ps1', 'AGENTS.md
 }
 "Installed in $Folder"
 
+$desktop = [Environment]::GetFolderPath('Desktop')
+$shortcut = Join-Path $desktop 'Bigger Picture.lnk'
+
+# Versions up to 0.6 were called TV Mode. Their shortcut gets the new name, on an update too.
+$old = Join-Path $desktop 'TV Mode.lnk'
+if (Test-Path $old) {
+    try {
+        if ((New-Object -ComObject WScript.Shell).CreateShortcut($old).TargetPath -eq $exe) {
+            if (Test-Path $shortcut) { Remove-Item $old } else { Rename-Item $old 'Bigger Picture.lnk' }
+        }
+    }
+    # A shortcut that cannot be renamed still works, so it does not stop the update.
+    catch { "The shortcut kept its old name: $($_.Exception.Message)" }
+}
+
 if (-not $NoShortcut) {
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'TV Mode.lnk'))
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     $link.TargetPath = $exe
     $link.WorkingDirectory = $Folder
     $link.IconLocation = Join-Path $Folder 'TV Mode.ico'
     $link.Save()
-    'Added TV Mode to the desktop.'
+    'Added Bigger Picture to the desktop.'
 }
 
 $steamOpen = [bool](Get-Process steam -ErrorAction SilentlyContinue)
@@ -48,7 +63,7 @@ if ($SteamLayout) {
     try { & (Join-Path $Folder 'Apply-SteamLayout.ps1'); $layoutDone = $true }
     catch { "Controller buttons not installed: $($_.Exception.Message)" }
 }
-if (-not $layoutDone) { 'To install the controller buttons later, open TV Mode and press Install beside "Steam controller layout".' }
+if (-not $layoutDone) { 'To install the controller buttons later, open Bigger Picture and press Install beside "Steam controller layout".' }
 
 # Through Explorer, so it starts as if you had opened it yourself.
 if (-not $NoStart) { explorer.exe $exe }

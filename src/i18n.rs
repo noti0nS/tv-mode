@@ -1,4 +1,4 @@
-//! What TV Mode says, in the language of the person reading it. The English sentence is the key:
+//! What Bigger Picture says, in the language of the person reading it. The English sentence is the key:
 //! `lang/<code>.json` holds the same sentence in another language, and one that is missing there
 //! is said in English. To add a language, add its file and a line in `LANGUAGES`.
 //!

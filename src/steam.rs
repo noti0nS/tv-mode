@@ -1,4 +1,4 @@
-//! Whether TV Mode's controller layout is in Steam, and putting it there with `Apply-SteamLayout.ps1`.
+//! Whether Bigger Picture's controller layout is in Steam, and putting it there with `Apply-SteamLayout.ps1`.
 //! Steam keeps one layout per kind of controller: Xbox 360 for most others in XInput mode, Xbox One
 //! for the Xbox One and Series controllers and the ones made under Xbox's licence.
 use crate::i18n::{t, tf};
@@ -45,7 +45,7 @@ pub fn layout() -> Layout {
 }
 
 /// Controllers with a desktop or Xbox button layout made for that one controller. Steam uses it
-/// in place of the one for its kind, which is where TV Mode's is.
+/// in place of the one for its kind, which is where Bigger Picture's is.
 fn own_layouts(cfg: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(cfg)
         .into_iter()
@@ -154,7 +154,7 @@ fn script() -> Option<PathBuf> {
 
 /// Closes Steam, installs the layout and opens Steam again. Takes up to a minute or so.
 pub fn install() -> Result<(), String> {
-    let script = script().ok_or(t("Apply-SteamLayout.ps1 is missing beside TV Mode. Install TV Mode again."))?;
+    let script = script().ok_or(t("Apply-SteamLayout.ps1 is missing beside Bigger Picture. Install Bigger Picture again."))?;
     let quoted = script.display().to_string().replace('\'', "''");
     let command = format!("try {{ & '{quoted}' | Out-Null }} catch {{ [Console]::Out.Write($_.Exception.Message); exit 1 }}");
     const NO_WINDOW: u32 = 0x0800_0000;

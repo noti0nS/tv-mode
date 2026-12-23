@@ -1,4 +1,4 @@
-# TV Mode
+# Bigger Picture
 
 Puts Steam Big Picture on the TV when it opens, sends the sound where you want it, and puts everything back when it closes. Follows your game to the TV, and lets you start, switch and end it all from the sofa. Adds controller shortcuts and a floating keyboard made for a controller. Lives in the notification area, beside the clock.
 
@@ -10,12 +10,14 @@ You need Windows 10 or 11 (64-bit), Steam, a TV connected as a screen, and an Xb
 2. Right-click it, choose **Extract All**, and open the new folder.
 3. Double-click **Install.cmd**. The program is not signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 4. It installs the controller buttons in Steam. If Steam is closed, this happens by itself. If it is open, it asks first: answer `y`, and Steam closes and reopens, so close any game first.
-5. TV Mode opens. Check the sentence under the drawing: press the underlined words to choose the TV (yellow, the picture) and where the sound goes (red). In **Settings**, check both outputs under **Sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
+5. Bigger Picture opens. Check the sentence under the drawing: press the underlined words to choose the TV (yellow, the picture) and where the sound goes (red). In **Settings**, check both outputs under **Sound**. **Steam controller layout** should say it is installed; if not, press **Install** there.
 6. In **Settings**, turn on **Start with Windows** if you want it always ready. **Theme** there is light or dark; it follows Windows until you choose one. **Language** follows Windows too: English, Português (Brasil), Español, Français, Deutsch, Italiano, Polski, Türkçe, Русский, 日本語, 한국어 and 简体中文.
 
 It goes in the `TVMode` folder inside your user folder, with a shortcut on the desktop.
 
-**Using an AI assistant?** Ask it: "Install TV Mode from https://github.com/noti0nS/tv-mode for me, following its AGENTS.md."
+Bigger Picture used to be called TV Mode. The program, its folder and the download keep the old name (`TV Mode.exe`, `TVMode`, `TV-Mode-windows-x64.zip`), so copies already installed go on updating by themselves.
+
+**Using an AI assistant?** Ask it: "Install Bigger Picture from https://github.com/noti0nS/tv-mode for me, following its AGENTS.md."
 
 ## Controller
 
@@ -60,7 +62,7 @@ They work everywhere, and changing them does not touch Steam. If you never chang
 
 ## On the sofa
 
-TV Mode does these by itself. Each one can be turned off in **Settings**, **On the sofa**.
+Bigger Picture does these by itself. Each one can be turned off in **Settings**, **On the sofa**.
 
 - **Waits for the TV.** If it is off, Big Picture opens on the monitor and moves when the TV answers, for up to 2 minutes.
 - **Covers the TV while the screens change**, and shows where the picture and the sound go. B cancels.
@@ -78,18 +80,18 @@ TV Mode does these by itself. Each one can be turned off in **Settings**, **On t
 
 - **Xbox + A opens the Windows Game Bar too**: turn off the controller button for it in Windows Settings, Gaming, Game Bar.
 - **Buttons do nothing, or only on one controller**: check that Steam is running, then look at **Steam controller layout** in the app's **Settings** and press **Install** or **Update** if it shows one. Steam keeps a separate layout for Xbox One and Series controllers, including the ones licensed by Xbox, and one for Xbox 360 and other XInput controllers.
-- **Xbox + A opens Steam's quick access menu, or the layout says a controller "has a layout of its own"**: a desktop or Xbox button layout was made in Steam for that one controller, and Steam uses it in place of TV Mode's. Press **Install** beside **Steam controller layout**: it takes those out (they are backed up) so TV Mode's applies.
+- **Xbox + A opens Steam's quick access menu, or the layout says a controller "has a layout of its own"**: a desktop or Xbox button layout was made in Steam for that one controller, and Steam uses it in place of Bigger Picture's. Press **Install** beside **Steam controller layout**: it takes those out (they are backed up) so Bigger Picture's applies.
 - **Xbox + B does nothing in Big Picture, or opens Steam's menu**: your Steam layout is from before 0.5.1. Press **Update** beside **Steam controller layout**. The same goes for your own shortcuts.
 - **The menu shows behind the game**: nothing can be drawn over a game in exclusive full screen. Use borderless or windowed full screen in the game.
 - **Your settings were reset**: a `settings.json` that cannot be read at all is kept as `settings.unreadable.json` beside the new one. One bad value costs only that value.
 - **The sound does not change**: the TV or headset has to be on. Choose both outputs in the app.
 - **After Big Picture, the wrong screen is the main one, or the sound is wrong**: things go back to how they were before it opened, and that may have been wrong already. In **Settings**, **When Big Picture closes**, choose the main screen and the sound it should always leave you with.
-- **An update fails**: the reason is under **TV Mode version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
+- **An update fails**: the reason is under **Bigger Picture version** in the app. What the installer printed is in `%TEMP%\tv-mode-update\install.log`; if it failed, the old copy opens again.
 - **Big Picture stays on the monitor**: choose your TV in the app (the words underlined in yellow), and keep **Move it to the TV by itself** on in **Settings**.
 
 ## Update or remove
 
-TV Mode updates itself. It looks for a new release on GitHub when it opens and every 6 hours. With **Update by itself** on, it installs it while Big Picture is closed: it closes for a moment and opens again as it was, with its window or only beside the clock. Turned off, **TV Mode version** in **Settings** shows the new version and an **Update** button. Either way the download is checked against its published SHA-256 first, and your settings stay.
+Bigger Picture updates itself. It looks for a new release on GitHub when it opens and every 6 hours. With **Update by itself** on, it installs it while Big Picture is closed: it closes for a moment and opens again as it was, with its window or only beside the clock. Turned off, **Bigger Picture version** in **Settings** shows the new version and an **Update** button. Either way the download is checked against its published SHA-256 first, and your settings stay.
 
 To update by hand, right-click the icon beside the clock, choose **Quit**, and install the new version the same way.
 
@@ -99,7 +101,7 @@ To remove it, turn off **Start with Windows** in the app's **Settings**, quit it
 
 ## The Steam buttons
 
-`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A, X and B. When Steam has no Xbox-button layout to build on, it uses TV Mode's own. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam. `TV Mode.exe --layout` says whether the layout is in place for each kind of controller.
+`Apply-SteamLayout.ps1` closes Steam, backs up the current layouts, writes the new ones and reopens Steam. It finds Steam and the signed-in account by itself, and keeps the Xbox-button combinations already in use, changing only A, X and B. When Steam has no Xbox-button layout to build on, it uses Bigger Picture's own. It replaces the desktop layout. `-OutDir <folder>` writes the files to a folder to look at, without touching Steam. `TV Mode.exe --layout` says whether the layout is in place for each kind of controller.
 
 ## Build
 

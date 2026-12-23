@@ -648,7 +648,7 @@ impl View {
             let class = w!("TVModeKeyboard");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
             let style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
-            let window = CreateWindowExW(style, class, w!("TV Mode keyboard"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
+            let window = CreateWindowExW(style, class, w!("Bigger Picture keyboard"), WS_POPUP, origin.x, origin.y, size.cx, size.cy, None, None, None, None)?;
 
             let dc = CreateCompatibleDC(None);
             let bitmap = bitmap(dc, size)?.0;

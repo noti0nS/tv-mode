@@ -79,7 +79,7 @@ const MODES: &[Mode] = &[
     },
     Mode {
         name: crate::tn!("In Big Picture and games"),
-        how: crate::tn!("Steam and your game use the controller as usual. Only the Xbox button combinations above reach TV Mode."),
+        how: crate::tn!("Steam and your game use the controller as usual. Only the Xbox button combinations above reach Bigger Picture."),
         keys: &[],
     },
 ];

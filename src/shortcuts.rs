@@ -100,7 +100,7 @@ pub struct Shortcut {
 }
 
 impl Shortcut {
-    /// Its name as shown: one of TV Mode's own actions is saved in English.
+    /// Its name as shown: one of Bigger Picture's own actions is saved in English.
     pub fn shown(&self) -> &str {
         if matches!(self.action, Action::Do(_)) { crate::i18n::t(&self.name) } else { &self.name }
     }

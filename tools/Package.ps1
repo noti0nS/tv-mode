@@ -24,7 +24,7 @@ Copy-Item steam\Apply-SteamLayout.ps1, tools\Install.cmd, tools\Install.ps1, REA
 
 # The licences of everything compiled in.
 $used = cargo tree --locked -e normal --target x86_64-pc-windows-msvc --prefix none --format '{p}' | ForEach-Object { ($_ -split ' ')[0..1] -join ' ' } | Sort-Object -Unique
-$text = [Text.StringBuilder]::new("TV Mode includes the software and fonts below.`r`n")
+$text = [Text.StringBuilder]::new("Bigger Picture includes the software and fonts below.`r`n")
 $missing = @()
 foreach ($p in $meta.packages | Where-Object { "$($_.name) v$($_.version)" -in $used -and $_.name -ne 'tv-mode' } | Sort-Object name) {
     $dir = Split-Path $p.manifest_path

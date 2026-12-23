@@ -77,7 +77,7 @@ fn main() {
         fonts: theme::FONTS,
         families: theme::FAMILIES,
         setup: Some(|a, waker| a.games.cache = Some(rune::ImageCache::new(waker))),
-        ..AppSpec::new("TV Mode", room::SIZE, ui::App::new, ui::view)
+        ..AppSpec::new("Bigger Picture", room::SIZE, ui::App::new, ui::view)
     })
     .args(args.into_iter().filter(|a| a != "--background"))
     .titlebar(Titlebar::new(36.0))
@@ -112,7 +112,7 @@ fn main() {
 
     let tray: Arc<Mutex<Option<Tray>>> = Arc::default();
     let (tray_app, tray_tx) = (handle.clone(), tx.clone());
-    let spec = TraySpec::new(ID, "TV Mode", tray_icon(false)).tooltip("TV Mode").menu(tray_menu());
+    let spec = TraySpec::new(ID, "Bigger Picture", tray_icon(false)).tooltip("Bigger Picture").menu(tray_menu());
     let made = Tray::new(spec, move |e| match e {
         TrayEvent::Activate { .. } => tray_app.open(),
         TrayEvent::Menu(id) => {
@@ -149,7 +149,7 @@ fn main() {
             Out::Snapshot(s) => {
                 if let Some(t) = tray_state.lock().unwrap().as_ref() {
                     let _ = t.set_icon(tray_icon(s.active));
-                    t.set_tooltip(if s.active { i18n::t("TV Mode: Big Picture is on the TV") } else { "TV Mode" });
+                    t.set_tooltip(if s.active { i18n::t("Bigger Picture: Big Picture is on the TV") } else { "Bigger Picture" });
                 }
                 handle.update(move |a, _| a.snap = s);
             }
@@ -168,7 +168,7 @@ fn main() {
 fn tray_menu() -> Vec<TrayItem> {
     use i18n::t;
     vec![
-        TrayItem::action("open", t("Open TV Mode")),
+        TrayItem::action("open", t("Open Bigger Picture")),
         TrayItem::Separator,
         TrayItem::action("start", t("Big Picture on the TV")),
         TrayItem::action("desktop", t("Big Picture or desktop")),
@@ -203,7 +203,7 @@ fn layout() -> String {
                 (kind.to_string(), serde_json::json!(format!("{p:?}").to_lowercase()))
             });
             let mut all: serde_json::Map<_, _> = kinds.collect();
-            // Steam uses these controllers' own layouts in place of TV Mode's.
+            // Steam uses these controllers' own layouts in place of Bigger Picture's.
             all.insert("own_layouts".into(), serde_json::json!(own));
             serde_json::Value::Object(all)
         }

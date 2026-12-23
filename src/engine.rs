@@ -29,9 +29,9 @@ pub enum Cmd {
     StartWithWindows(bool),
     /// Look at Steam's controller layout again now.
     CheckLayout,
-    /// Look for a newer TV Mode now.
+    /// Look for a newer Bigger Picture now.
     CheckUpdate,
-    /// Install the newer TV Mode that was found, and open its window.
+    /// Install the newer Bigger Picture that was found, and open its window.
     Update,
     /// Xbox + B or one of your own shortcuts, read from the controller.
     Run(Button),
@@ -84,7 +84,7 @@ pub struct Snapshot {
     pub tv_hdr: bool,
     pub starts_with_windows: bool,
     pub shortcuts_taken: bool,
-    /// TV Mode's controller layout in Steam.
+    /// Bigger Picture's controller layout in Steam.
     pub layout: steam::Layout,
     pub update: Update,
     pub problem: Option<String>,
@@ -227,7 +227,7 @@ fn screens_are_wrong(now: &Places, to: &Places, tv: &str, extended: bool) -> boo
 }
 
 /// Whether the sound has to be set again. Another output soon after things moved is Windows' doing.
-/// Later it is a person's, unless it is still the one that TV Mode left.
+/// Later it is a person's, unless it is still the one that Bigger Picture left.
 fn sound_is_wrong(now: Option<&String>, wanted: Option<&String>, left: Option<&String>, age: Duration) -> bool {
     wanted.is_some() && now != wanted && (age < Duration::from_secs(5) || now == left)
 }
@@ -237,7 +237,7 @@ fn sound_is_wrong(now: Option<&String>, wanted: Option<&String>, left: Option<&S
 struct Settling {
     before: Before,
     since: Instant,
-    /// The output that the session or TV Mode left in use.
+    /// The output that the session or Bigger Picture left in use.
     left: Option<String>,
     tries: u8,
 }
@@ -401,7 +401,7 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
     (e.out)(Out::Config(e.cfg.clone()));
     e.apply_config();
     if config::UNREADABLE.load(SeqCst) {
-        e.snap.problem = Some(t("Your settings could not be read, so TV Mode started with new ones. The old file is kept beside it as settings.unreadable.json.").into());
+        e.snap.problem = Some(t("Your settings could not be read, so Bigger Picture started with new ones. The old file is kept beside it as settings.unreadable.json.").into());
     }
 
     let mut free = claim_keys([false; 4]);
@@ -794,7 +794,7 @@ impl<F: Fn(Out)> Engine<F> {
         cover::show(what, Some(self.tx.clone()));
     }
 
-    /// Nothing would be lost by TV Mode closing for a moment.
+    /// Nothing would be lost by Bigger Picture closing for a moment.
     fn idle(&self) -> bool {
         !self.here() && self.settling.is_none() && self.asked.is_none() && self.ending.is_none() && !keyboard::is_open() && !menu::is_open()
     }
@@ -867,7 +867,7 @@ impl<F: Fn(Out)> Engine<F> {
         // The new copy opens the way this one is: with its window, or only beside the clock.
         match update::install(g.ready.as_deref().unwrap(), quiet && !(self.shown)()) {
             Ok(()) => {
-                self.say(Icon::None, tf("Updating TV Mode to {version}", &[("version", &g.release.version)]), "");
+                self.say(Icon::None, tf("Updating Bigger Picture to {version}", &[("version", &g.release.version)]), "");
                 self.quit = true;
             }
             Err(e) => self.snap.update = Update::Failed(e, Some(g.release)),
@@ -1213,7 +1213,7 @@ impl<F: Fn(Out)> Engine<F> {
     fn set_up_game(&mut self, g: &GameSetup) -> Result<(), String> {
         let tv = self.cfg.tv.clone();
         let mut before = config::load::<Before>(BEFORE).unwrap_or_default();
-        // Still there when TV Mode was closed and opened again with the game on: that is the older one.
+        // Still there when Bigger Picture was closed and opened again with the game on: that is the older one.
         if before.game.is_none() {
             before.game = Some(BeforeGame {
                 picture: g.picture.and_then(|_| sys::mode(&tv)),
