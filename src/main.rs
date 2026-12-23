@@ -259,25 +259,53 @@ fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
     made.map_err(|e| e.to_string())
 }
 
-/// A TV outline; its screen fills in while Big Picture is on the TV.
+/// The logo, as in assets/bigger-picture.svg; its screen lights up while Big Picture is on the TV.
 fn tray_icon(on: bool) -> TrayIcon {
-    const N: i32 = 32;
-    let mut px = vec![0u8; (N * N * 4) as usize];
-    for y in 0..N {
-        for x in 0..N {
-            let body = (2..30).contains(&x) && (5..23).contains(&y);
-            let inner = (5..27).contains(&x) && (8..20).contains(&y);
-            let stand = (10..22).contains(&x) && (25..28).contains(&y);
-            let c = if inner {
-                if on { [255, 199, 31, 255] } else { [0, 0, 0, 0] }
-            } else if body || stand {
-                [237, 237, 239, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            let i = ((y * N + x) * 4) as usize;
-            px[i..i + 4].copy_from_slice(&c);
+    const N: usize = 32;
+    const SAMPLES: usize = 4;
+    let mut px = vec![0u8; N * N * 4];
+    for (i, out) in px.chunks_exact_mut(4).enumerate() {
+        let (mut sum, mut hits) = ([0u32; 3], 0);
+        for s in 0..SAMPLES * SAMPLES {
+            // Where this sample falls on the 96 by 96 drawing.
+            let at = |p: usize, s: usize| (p as f32 + (s as f32 + 0.5) / SAMPLES as f32) * 96.0 / N as f32;
+            if let Some(c) = logo_at(at(i % N, s % SAMPLES), at(i / N, s / SAMPLES), on) {
+                sum = [sum[0] + c[0] as u32, sum[1] + c[1] as u32, sum[2] + c[2] as u32];
+                hits += 1;
+            }
+        }
+        if hits > 0 {
+            let alpha = hits * 255 / (SAMPLES * SAMPLES) as u32;
+            out.copy_from_slice(&[(sum[0] / hits) as u8, (sum[1] / hits) as u8, (sum[2] / hits) as u8, alpha as u8]);
         }
     }
     TrayIcon::rgba(N as u32, N as u32, px)
+}
+
+/// The colour of the logo at a point, or nothing outside its rounded square.
+fn logo_at(x: f32, y: f32, on: bool) -> Option<[u8; 3]> {
+    // The drawing mirrors both ways, so only its top left quarter is measured.
+    let (mx, my) = (x.min(96.0 - x), y.min(96.0 - y));
+    let inside = |left: f32, top: f32, r: f32| {
+        mx >= left && my >= top && (left + r - mx).max(0.0).hypot((top + r - my).max(0.0)) <= r
+    };
+    if !inside(0.0, 0.0, 22.0) {
+        return None;
+    }
+    // A corner: down the side, round a quarter circle and along the top. Thicker than in the
+    // file, because the tray shows it small.
+    let to_corner = if mx < 21.0 && my < 24.0 {
+        ((mx - 21.0).hypot(my - 24.0) - 8.0).abs()
+    } else {
+        let side = (mx - 13.0).hypot(my - my.clamp(24.0, 33.0));
+        let top = (mx - mx.clamp(21.0, 35.0)).hypot(my - 16.0);
+        side.min(top)
+    };
+    Some(if to_corner <= 6.0 {
+        if x < 48.0 { [255, 199, 31] } else { [239, 61, 86] }
+    } else if inside(29.0, 34.0, 6.0) {
+        if on { [247, 250, 251] } else { [100, 128, 143] }
+    } else {
+        [20, 35, 44]
+    })
 }

@@ -19,7 +19,7 @@ $out = "$root\target\package\$name"
 Remove-Item "$root\target\package" -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $out | Out-Null
 Copy-Item target\dist\release\tv-mode.exe "$out\TV Mode.exe"
-Copy-Item assets\tv-mode.ico "$out\TV Mode.ico"
+Copy-Item assets\bigger-picture.ico "$out\TV Mode.ico"
 Copy-Item steam\Apply-SteamLayout.ps1, tools\Install.cmd, tools\Install.ps1, README.md, AGENTS.md $out
 
 # The licences of everything compiled in.
