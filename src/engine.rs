@@ -433,6 +433,10 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
         let mut m = MSG::default();
         while unsafe { PeekMessageW(&mut m, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) }.as_bool() {
             let key = m.wParam.0 as i32;
+            // The menu has the controller to itself. On the desktop, Steam makes Y open the keyboard.
+            if menu::is_open() {
+                continue;
+            }
             e.handle(match key {
                 KEY_START => Cmd::Start,
                 KEY_SOUND => Cmd::SwitchSound,

@@ -952,6 +952,34 @@ mod tests {
     }
 
     /// Sends real input, so it runs only when asked: `cargo test -- --ignored hooks`.
+    /// Steam sends Ctrl, Alt and F5 for Y on the desktop, where that opens the keyboard.
+    #[test]
+    #[ignore = "sends input to the desktop"]
+    fn hooks_stop_the_shortcuts_that_steam_sends() {
+        let key = |vk: VIRTUAL_KEY, flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } },
+        };
+        let (down, up) = (KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP);
+        let press = [key(VK_LCONTROL, down), key(VK_LMENU, down), key(VK_F24, down), key(VK_F24, up), key(VK_LMENU, up), key(VK_LCONTROL, up)];
+        let heard = || unsafe {
+            assert_eq!(SendInput(&press, size_of::<INPUT>() as i32), press.len() as u32);
+            std::thread::sleep(Duration::from_millis(200));
+            let (mut m, mut n) = (MSG::default(), 0);
+            while PeekMessageW(&mut m, None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool() {
+                n += 1;
+            }
+            n
+        };
+        unsafe { RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F24.0.into()) }.unwrap();
+        assert_eq!(heard(), 1);
+        let hooks = Hooks::new().unwrap();
+        assert_eq!(heard(), 0);
+        drop(hooks);
+        assert_eq!(heard(), 1);
+        let _ = unsafe { UnregisterHotKey(None, 1) };
+    }
+
     #[test]
     #[ignore = "sends input to the desktop"]
     fn hooks_stop_made_up_input() {

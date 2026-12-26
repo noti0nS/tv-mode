@@ -255,6 +255,8 @@ impl Rest {
 }
 
 fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
+    // Before anything else: Steam turns a button pressed while the menu is being drawn into a shortcut.
+    let hooks = keyboard::Hooks::new()?;
     // For the volume.
     sys::init_com();
     let (r, k) = (screen(), scale_of(screen()));
@@ -265,7 +267,6 @@ fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
     let mut open_mixer: Option<Open> = None;
     c.draw(1.0, |c| draw(c, &says, at))?;
     c.show();
-    let hooks = keyboard::Hooks::new()?;
     let (mut was, mut open, mut front) = (keyboard::Pad::default(), Rest::default(), false);
     let (mut gone, mut dial): (Option<Instant>, _) = (None, Dial::default());
     let chosen = loop {
