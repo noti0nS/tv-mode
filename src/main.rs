@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod battery;
 mod config;
 mod cover;
 mod engine;
@@ -11,6 +12,7 @@ mod keyboard;
 mod note;
 mod overlay;
 mod menu;
+mod mixer;
 mod room;
 mod shortcut_page;
 mod shortcuts;
@@ -220,13 +222,25 @@ fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
     let menu = |game: bool| menu::Content {
         game: game.then(|| s("Hollow Knight: Silksong")),
         more: s(if game { "1 h 12 min" } else { "" }),
-        battery: Some(2),
+        battery: Some(battery::Charge::exact(82, false)),
         clock: s("21:47"),
         places: [&[Place::Game][..usize::from(game)], &[Place::BigPicture, Place::Desktop]].concat(),
         here: 0,
         sound: s("JBL Quantum 360 Wireless Game"),
         sounds: 2,
         volume: Some(62),
+        owner: None,
+    };
+    let program = |key: &str, name: &str, volume, muted| mixer::Program { key: key.into(), name: name.into(), volume, muted };
+    let programs = || {
+        vec![
+            program(mixer::ALL, t("Everything"), 62, false),
+            program(mixer::GAME, "Hollow Knight: Silksong", 45, false),
+            program("discord", "Discord", 100, false),
+            program("music", "Spotify", 30, true),
+            program("steam", "Steam", 100, false),
+            program("windows", t("Windows sounds"), 0, false),
+        ]
     };
     let tell = |icon, title: &str, more: &str| note::picture(&Note::new(icon, title, more), path);
     let made = match name {
@@ -235,11 +249,20 @@ fn overlay_picture(name: &str, path: &str) -> Result<(), String> {
         "menu-no-game" => menu::picture(&menu(false), (0, 1), path),
         "menu-long" => {
             let mut m = menu(true);
-            m.battery = Some(0);
+            m.battery = Some(battery::Charge::step(0));
             m.game = Some(s("A game whose name goes on for longer than anyone would ever want to read on a TV"));
             m.sound = s("An output with a name that is far too long to be shown whole");
             menu::picture(&m, (0, 2), path)
         }
+        "menu-charging" => {
+            let mut m = menu(true);
+            m.battery = Some(battery::Charge::exact(15, true));
+            menu::picture(&m, (0, 0), path)
+        }
+        "mixer" => menu::mixer_picture(&menu(true), programs(), 1, path),
+        "mixer-end" => menu::mixer_picture(&menu(true), programs(), 5, path),
+        "mixer-muted" => menu::mixer_picture(&menu(true), programs(), 3, path),
+        "mixer-alone" => menu::mixer_picture(&menu(false), programs()[..1].to_vec(), 0, path),
         "cover" => {
             let c = cover::Content {
                 tv: s(""),

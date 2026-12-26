@@ -26,6 +26,7 @@ const MODES: &[Mode] = &[
             ("Xbox + Y", crate::tn!("Turn the controller off")),
             ("Xbox + B", crate::tn!("Open the menu: where to go, the sound, the battery and how to end. A tap is enough")),
             (crate::tn!("LB, RB in the menu"), crate::tn!("Volume down and up")),
+            (crate::tn!("Y in the menu"), crate::tn!("Mixer: the volume of the game, or of any other program, by itself")),
             (crate::tn!("Your shortcuts"), crate::tn!("Xbox + D-pad, B, LT or a right stick press. Choose what they do in the settings")),
         ],
     },

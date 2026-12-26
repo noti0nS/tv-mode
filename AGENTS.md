@@ -149,7 +149,7 @@ Then ask the person to do these, since only they can see and press them:
 
 1. In the window, check that the picture goes to the TV and where the sound goes. In **Settings**, check the two outputs under **Sound**, and turn on **Start with Windows** if they want it. Do not write that registry entry yourself.
 2. Open Big Picture. It should move to the TV.
-3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back. Tap **Xbox + B** in Big Picture: the menu opens and stays, and **B** closes it.
+3. Press **Xbox + X**: the sound switches. Press **Xbox + A**: the desktop shows, and again goes back. Tap **Xbox + B** in Big Picture: the menu opens and stays, and **B** closes it. **Y** there opens the mixer, with the volume of the game by itself.
 4. On the desktop, press **Y** with a text box selected: the floating keyboard opens.
 
 Finish by telling them the buttons (README.md, "Controller") and that **Controller** in the program lists them all.
@@ -163,6 +163,8 @@ Finish by telling them the buttons (README.md, "Controller") and that **Controll
 | Xbox + A also opens the Windows Game Bar | Turn off its controller button in Windows Settings, Gaming, Game Bar |
 | One of their own shortcuts does nothing | Open **Your shortcuts** and press **Try**. If that works, the controller is not reporting its Xbox button: use XInput mode |
 | Xbox + B or one of their own shortcuts does nothing in Big Picture, or opens Steam's menu | Their Steam layout is from before 0.5.1 (`--layout` says `old`). In Big Picture, Steam hides the buttons from other programs, so the layout has to send keys. Run `Apply-SteamLayout.ps1` again |
+| The menu shows no battery, or words in place of a percentage | The controller does not tell Windows more than that. With a USB receiver of its own it often says nothing; on Bluetooth it usually gives a percentage |
+| A program is not in the mixer | It has not opened a sound yet. It appears by itself when it does |
 | Holding Xbox does not open Big Picture | The controller is not reporting its Xbox button (use XInput mode), or **Hold Xbox to start** is off in **Settings**, **On the sofa** |
 | The menu or a notice does not show over a game | The game is in exclusive full screen. Choose borderless in its settings |
 | A game stays on the monitor | Same: it keeps its own screen. Choose the TV in the game's picture settings |

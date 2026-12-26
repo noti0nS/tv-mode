@@ -32,6 +32,10 @@ Anywhere, holding the Xbox button:
 
 A tap opens the menu, and it stays: there is nothing to hold. Move with the D-pad or the left stick, A chooses, LB and RB turn the volume down and up, X switches the sound, and B closes it.
 
+Y in the menu opens the **mixer**: the volume of the game by itself, or of any other program with sound, as in the Windows volume mixer. It starts on the game. Up and down choose, LB and RB (or left and right) turn it down and up, A mutes, and B goes back. Windows remembers the volume of each program.
+
+The menu shows the controller's battery as a percentage when Windows knows it: controllers on Bluetooth, and Xbox One and Series ones on Microsoft's wireless adapter. How fine the steps are is up to the controller. Others, such as most with a USB receiver of their own, only tell one of four levels, or nothing at all.
+
 On the desktop:
 
 | Press | Does |
@@ -123,6 +127,8 @@ Needs Rust 1.95 or newer with the Visual Studio C++ build tools.
 - `src/ui.rs`, `src/help.rs`, `src/theme.rs`: the window, its settings and help
 - `src/shortcuts.rs`, `src/shortcut_page.rs`: your own shortcuts, and the screens to choose them
 - `src/games.rs`, `src/games_page.rs`: the installed games, the one running and its window, and the screen for each one's setup
+- `src/battery.rs`: how full the controller is, from Bluetooth, Windows or XInput
+- `src/mixer.rs`: the volume of each program
 - `src/overlay.rs`: drawing over everything on the TV, used by `src/menu.rs` (Xbox + B), `src/cover.rs` (while the screens change) and `src/note.rs` (short notices)
 - `src/steam.rs`: whether the Steam controller layout is in place, and installing it
 - `src/update.rs`: finding, downloading and installing a newer release

@@ -7,7 +7,7 @@ use crate::shortcuts::{self, Action, Button, Task};
 use crate::steam;
 use crate::sys::{self, Screen};
 use crate::update::{self, Release, Update};
-use crate::{cover, keyboard, menu, overlay};
+use crate::{battery, cover, keyboard, menu, mixer, overlay};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -109,7 +109,6 @@ const OPENING: Duration = Duration::from_secs(60);
 const WAITING: Duration = Duration::from_secs(120);
 /// How long Steam gets to close Big Picture at the end.
 const CLOSING: Duration = Duration::from_secs(12);
-const BATTERY_EVERY: Duration = Duration::from_secs(60);
 pub const TV_MISSING: &str = crate::tn!("The TV was not found. Switch it on and check the HDMI cable.");
 const KEY_START: i32 = 1;
 const KEY_SOUND: i32 = 2;
@@ -336,7 +335,6 @@ struct Engine<F: Fn(Out)> {
     /// The TV that `tv_modes` is about.
     tv_known: Option<(String, i32, i32)>,
     headset_was: Option<bool>,
-    battery_seen: Option<Instant>,
     battery_told: bool,
     playing: Option<Playing>,
     library: Vec<Game>,
@@ -381,7 +379,6 @@ pub fn run(rx: Receiver<Cmd>, tx: Sender<Cmd>, out: impl Fn(Out), shown: impl Fn
         tv_had_sound: false,
         tv_known: None,
         headset_was: None,
-        battery_seen: None,
         battery_told: false,
         playing: None,
         library: Vec::new(),
@@ -766,18 +763,25 @@ impl<F: Fn(Out)> Engine<F> {
     }
 
     fn menu_content(&self) -> menu::Content {
-        let places = Place::all(self.game_window().is_some()).to_vec();
+        let window = self.game_window();
+        let places = Place::all(window.is_some()).to_vec();
+        let owner = self.playing.as_ref().map(|p| mixer::Game {
+            name: p.game.as_ref().map_or_else(|| t("Your game").into(), |g| g.name.clone()),
+            dir: p.game.as_ref().map(|g| g.dir.clone()),
+            pid: window.map_or(0, games::program_of),
+        });
         let sounds = [&self.cfg.tv_audio, &self.cfg.headset_audio].into_iter().filter(|n| !n.is_empty()).count();
         menu::Content {
             game: self.snap.game.clone(),
             more: self.playing.as_ref().map(|p| for_how_long(p.since.elapsed())).unwrap_or_default(),
-            battery: keyboard::battery(),
+            battery: battery::now(),
             clock: sys::clock(),
             here: places.iter().position(|p| *p == self.menu_from).unwrap_or(0),
             places,
             sound: short(self.snap.output.as_deref().unwrap_or_default()).into(),
             sounds,
             volume: sys::volume(),
+            owner,
         }
     }
 
@@ -1090,15 +1094,21 @@ impl<F: Fn(Out)> Engine<F> {
     }
 
     fn watch_battery(&mut self) {
-        if !self.cfg.sofa.battery || !self.here() || self.battery_seen.is_some_and(|t| t.elapsed() < BATTERY_EVERY) {
+        if !self.here() {
             return;
         }
-        self.battery_seen = Some(Instant::now());
-        let low = keyboard::battery().is_some_and(|b| b <= 1);
-        if low && !self.battery_told {
-            self.say(Icon::Battery, t("Controller battery is low"), t("Charge it, or change the batteries"));
+        // Asked even when nothing is to be said, so the menu has the answer when it opens.
+        let Some(b) = battery::now() else { return };
+        if b.low() && !self.battery_told && self.cfg.sofa.battery {
+            self.battery_told = true;
+            let title = match b.percent {
+                Some(n) => tf("Controller battery at {n}%", &[("n", &n.to_string())]),
+                None => t("Controller battery is low").into(),
+            };
+            self.say(Icon::Battery, title, t("Charge it, or change the batteries"));
+        } else if b.recovered() {
+            self.battery_told = false;
         }
-        self.battery_told = low;
     }
 
     // ---------- The game ----------

@@ -5,6 +5,8 @@
 use crate::engine::{Cmd, End, Place};
 use crate::i18n::{t, tf};
 use crate::overlay::*;
+use crate::battery::Charge;
+use crate::mixer::{self, Mixer, Program};
 use crate::{keyboard, sys};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -25,8 +27,8 @@ pub struct Content {
     /// The game that is open, and for how long.
     pub game: Option<String>,
     pub more: String,
-    /// 0 to 3. None when the controller does not say, or has a cable.
-    pub battery: Option<u8>,
+    /// None when the controller does not say, or has only a cable.
+    pub battery: Option<Charge>,
     pub clock: String,
     pub places: Vec<Place>,
     /// Which of them you came from.
@@ -35,6 +37,8 @@ pub struct Content {
     pub sound: String,
     pub sounds: usize,
     pub volume: Option<u8>,
+    /// The game, as the mixer finds it.
+    pub owner: Option<mixer::Game>,
 }
 
 static NOW: Mutex<Option<Content>> = Mutex::new(None);
@@ -83,19 +87,26 @@ enum Step {
     Stay(Card),
     Done(Option<Card>),
     Sound,
+    Mixer,
+}
+
+/// Which way the stick was just pushed, right and up being 1. It counts once each time, along the
+/// way it leans the most.
+fn pushed(was: &keyboard::Pad, now: &keyboard::Pad) -> (i32, i32) {
+    if lean(was) == (0, 0) { lean(now) } else { (0, 0) }
+}
+
+fn lean(p: &keyboard::Pad) -> (i32, i32) {
+    let far = |v: f32| if v > 0.6 { 1 } else if v < -0.6 { -1 } else { 0 };
+    let (x, y) = p.sticks[0];
+    if x.abs() > y.abs() { (far(x), 0) } else { (0, far(y)) }
 }
 
 /// What a change on the controller does. The buttons count when let go, so nothing behind gets them.
 fn step(at: Card, places: usize, was: &keyboard::Pad, now: &keyboard::Pad) -> Step {
     let went = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| now.buttons & b.0 != 0 && was.buttons & b.0 == 0;
     let left = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| now.buttons & b.0 == 0 && was.buttons & b.0 != 0;
-    // The stick moves once each time it is pushed, along the way it leans the most.
-    let far = |v: f32| if v > 0.6 { 1 } else if v < -0.6 { -1 } else { 0 };
-    let push = |p: &keyboard::Pad| {
-        let (x, y) = p.sticks[0];
-        if x.abs() > y.abs() { (far(x), 0) } else { (0, far(y)) }
-    };
-    let stick = if push(was) == (0, 0) { push(now) } else { (0, 0) };
+    let stick = pushed(was, now);
     let last = |row: usize| if row == 0 { places.max(1) - 1 } else { ENDS.len() - 1 };
     if left(XINPUT_GAMEPAD_A) {
         Step::Done(Some(at))
@@ -103,6 +114,8 @@ fn step(at: Card, places: usize, was: &keyboard::Pad, now: &keyboard::Pad) -> St
         Step::Done(None)
     } else if left(XINPUT_GAMEPAD_X) {
         Step::Sound
+    } else if left(XINPUT_GAMEPAD_Y) {
+        Step::Mixer
     } else if went(XINPUT_GAMEPAD_DPAD_RIGHT) || stick.0 > 0 {
         Step::Stay((at.0, (at.1 + 1).min(last(at.0))))
     } else if went(XINPUT_GAMEPAD_DPAD_LEFT) || stick.0 < 0 {
@@ -113,6 +126,78 @@ fn step(at: Card, places: usize, was: &keyboard::Pad, now: &keyboard::Pad) -> St
         Step::Stay((0, at.1.min(last(0))))
     } else {
         Step::Stay(at)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Pick {
+    Stay(usize),
+    Mute,
+    Back,
+}
+
+/// The same in the mixer, where the lines are one above the other.
+fn pick(at: usize, lines: usize, was: &keyboard::Pad, now: &keyboard::Pad) -> Pick {
+    let went = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| now.buttons & b.0 != 0 && was.buttons & b.0 == 0;
+    let left = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| now.buttons & b.0 == 0 && was.buttons & b.0 != 0;
+    let stick = pushed(was, now);
+    if left(XINPUT_GAMEPAD_A) {
+        Pick::Mute
+    } else if left(XINPUT_GAMEPAD_B) || left(XINPUT_GAMEPAD_Y) {
+        Pick::Back
+    } else if went(XINPUT_GAMEPAD_DPAD_DOWN) || stick.1 < 0 {
+        Pick::Stay((at + 1).min(lines.max(1) - 1))
+    } else if went(XINPUT_GAMEPAD_DPAD_UP) || stick.1 > 0 {
+        Pick::Stay(at.saturating_sub(1))
+    } else {
+        Pick::Stay(at)
+    }
+}
+
+/// In the mixer, left and right turn the volume as LB and RB do.
+fn sideways(pad: &keyboard::Pad) -> keyboard::Pad {
+    let on = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| pad.buttons & b.0 != 0;
+    let mut p = *pad;
+    if on(XINPUT_GAMEPAD_DPAD_LEFT) || lean(pad).0 < 0 {
+        p.buttons |= XINPUT_GAMEPAD_LEFT_SHOULDER.0;
+    }
+    if on(XINPUT_GAMEPAD_DPAD_RIGHT) || lean(pad).0 > 0 {
+        p.buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER.0;
+    }
+    p
+}
+
+/// The mixer while it is open.
+struct Open {
+    mixer: Mixer,
+    at: usize,
+    read: Instant,
+}
+
+/// How often the mixer looks for programs that came or went.
+const LOOK: Duration = Duration::from_secs(1);
+
+impl Open {
+    /// Starts on the game: it is what most people came to turn down.
+    fn new(game: Option<&mixer::Game>) -> Self {
+        let mut mixer = Mixer::default();
+        mixer.read(game);
+        let at = mixer.list.iter().position(|p| p.key == mixer::GAME).unwrap_or(0);
+        Self { mixer, at, read: Instant::now() }
+    }
+
+    fn key(&self) -> String {
+        self.mixer.list.get(self.at).map(|p| p.key.clone()).unwrap_or_default()
+    }
+
+    /// Does something to the list, and stays on the same program. Whether anything changed.
+    fn with(&mut self, f: impl FnOnce(&mut Mixer, &str)) -> bool {
+        let (key, before, at) = (self.key(), self.mixer.list.clone(), self.at);
+        f(&mut self.mixer, &key);
+        self.read = Instant::now();
+        let list = &self.mixer.list;
+        self.at = list.iter().position(|p| p.key == key).unwrap_or(at.min(list.len().max(1) - 1));
+        *list != before || self.at != at
     }
 }
 
@@ -177,6 +262,7 @@ fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
     let before = unsafe { GetForegroundWindow() };
     let Some(mut says) = now().clone() else { return Ok(None) };
     let mut at = (0, says.here);
+    let mut open_mixer: Option<Open> = None;
     c.draw(1.0, |c| draw(c, &says, at))?;
     c.show();
     let hooks = keyboard::Hooks::new()?;
@@ -191,6 +277,9 @@ fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
             if at.0 == 0 {
                 at.1 = at.1.min(says.places.len().max(1) - 1);
             }
+        }
+        if let Some(m) = open_mixer.as_mut().filter(|m| m.read.elapsed() >= LOOK) {
+            changed |= m.with(|m, _| m.read(says.owner.as_ref()));
         }
         let pad = keyboard::read_pad();
         let free = open.step(pad.as_ref(), Instant::now());
@@ -210,11 +299,27 @@ fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
                     sys::may_take_the_front();
                     let _ = unsafe { SetForegroundWindow(c.window) };
                 }
-                if free {
+                if let Some(m) = open_mixer.as_mut().filter(|_| free) {
+                    let game = says.owner.as_ref();
+                    match pick(m.at, m.mixer.list.len(), &was, &pad) {
+                        Pick::Back => (open_mixer, changed) = (None, true),
+                        Pick::Mute => changed |= m.with(|m, key| m.mute(key, game)),
+                        Pick::Stay(i) => {
+                            changed |= i != m.at;
+                            m.at = i;
+                            if let Some(up) = dial.step(&sideways(&pad), Instant::now()) {
+                                changed |= m.with(|m, key| m.turn(key, up, game));
+                            }
+                        }
+                    }
+                } else if free {
                     match step(at, says.places.len(), &was, &pad) {
                         Step::Done(i) => break i,
                         Step::Sound if says.sounds > 1 => {
                             let _ = tx.send(Cmd::SwitchSound);
+                        }
+                        Step::Mixer if says.volume.is_some() => {
+                            (open_mixer, changed) = (Some(Open::new(says.owner.as_ref())), true);
                         }
                         Step::Stay(i) if i != at => (at, changed) = (i, true),
                         _ => {}
@@ -230,7 +335,10 @@ fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
             }
         }
         if changed {
-            c.draw(1.0, |c| draw(c, &says, at))?;
+            c.draw(1.0, |c| match &open_mixer {
+                Some(m) => draw_mixer(c, &says, &m.mixer.list, m.at),
+                None => draw(c, &says, at),
+            })?;
         }
     };
     let cmd = match chosen {
@@ -248,8 +356,11 @@ fn run(tx: &Sender<Cmd>) -> Result<Option<Cmd>> {
 }
 
 const HIGH: f32 = 430.0;
+const ACROSS: f32 = 1168.0;
 
-fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
+/// The panel, with the game, the battery and the time along its top. Gives where things start, on the
+/// left and from above.
+fn panel(c: &Canvas, p: &Content) -> Result<(f32, f32)> {
     let (w, h) = (c.width(), c.height());
     c.fill(rect(0.0, 0.0, w, h), 0.0, CASING, 0.55)?;
     let top = h - HIGH;
@@ -257,16 +368,20 @@ fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
     c.fill(rect(0.0, top, w, 8.0), 0.0, SKIRTING, 1.0)?;
     // On a wider screen it stays together in the middle.
     let x = (w - BASE.0) / 2.0 + 56.0;
-    let right = x + 1168.0;
+    let right = x + ACROSS;
 
     let clock = c.measure(&p.clock, 30.0, 600)? + 2.0;
     c.text(&p.clock, rect(right - clock, top + 30.0, clock, 38.0), 30.0, 600, At::Right, INK)?;
     let mut side = right - clock - 28.0;
     if let Some(b) = p.battery {
-        let says = [t("Controller almost empty"), t("Controller low"), t("Controller half full"), t("Controller full")][b.min(3) as usize];
-        let wide = c.measure(says, 19.0, 400)? + 2.0;
+        let says = match b.percent.map(|n| n.to_string()) {
+            Some(n) if b.charging => tf("Controller charging, {n}%", &[("n", &n)]),
+            Some(n) => tf("Controller {n}%", &[("n", &n)]),
+            None => [t("Controller almost empty"), t("Controller low"), t("Controller half full"), t("Controller full")][b.level.min(3) as usize].into(),
+        };
+        let wide = c.measure(&says, 19.0, 400)? + 2.0;
         side -= wide;
-        c.text(says, rect(side, top + 30.0, wide, 38.0), 19.0, 400, At::Left, if b <= 1 { WARN } else { INK_2 })?;
+        c.text(&says, rect(side, top + 30.0, wide, 38.0), 19.0, 400, At::Left, if b.low() { WARN } else { INK_2 })?;
         side -= 46.0;
         crate::note::battery(c, side, top + 41.0, 17.0, b)?;
         side -= 24.0;
@@ -275,8 +390,14 @@ fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
     let wide = (c.measure(title, 30.0, 600)? + 2.0).min(560.0);
     c.text(title, rect(x, top + 30.0, wide, 38.0), 30.0, 600, At::Left, INK)?;
     c.text(&p.more, rect(x + wide + 16.0, top + 33.0, (side - x - wide - 16.0).max(1.0), 38.0), 19.0, 400, At::Left, INK_2)?;
+    Ok((x, top))
+}
 
-    const WIDE: f32 = (1168.0 - 40.0) / 3.0;
+fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
+    let (x, top) = panel(c, p)?;
+    let right = x + ACROSS;
+
+    const WIDE: f32 = (ACROSS - 40.0) / 3.0;
     // Where its words start, and the ink for its name and for the rest.
     let card = |i: usize, y: f32, high: f32, on: bool| -> Result<(f32, u32, u32)> {
         let r = rect(x + i as f32 * (WIDE + 20.0), top + y, WIDE, high);
@@ -339,9 +460,93 @@ fn draw(c: &Canvas, p: &Content, at: Card) -> Result<()> {
     };
     key("A", SKIRTING, INK, t("Choose"))?;
     key("B", SKIRTING, INK, t("Close"))?;
+    if p.volume.is_some() {
+        key("Y", SKIRTING, INK, t("Mixer"))?;
+    }
     if p.sounds > 1 {
         key("X", SOUND, ON_SOUND, &tf("Sound: {name}", &[("name", &p.sound)]))?;
     }
+    Ok(())
+}
+
+/// How many lines of the mixer fit.
+const LINES: usize = 4;
+
+/// The first line to show, so that `at` is one of them.
+fn first_line(at: usize, lines: usize) -> usize {
+    // One more below it, when there is one, says that the list goes on.
+    (at + 2).saturating_sub(LINES).min(lines.saturating_sub(LINES))
+}
+
+fn draw_mixer(c: &Canvas, p: &Content, list: &[Program], at: usize) -> Result<()> {
+    let (x, top) = panel(c, p)?;
+    let right = x + ACROSS;
+    const LINE: f32 = 58.0;
+    const STEP: f32 = 65.0;
+    let more = list.len() > LINES;
+    let wide = if more { ACROSS - 24.0 } else { ACROSS };
+    let first = first_line(at, list.len());
+    for (i, one) in list.iter().enumerate().skip(first).take(LINES) {
+        let (on, y) = (i == at, top + 86.0 + (i - first) as f32 * STEP);
+        let r = rect(x, y, wide, LINE);
+        c.fill(r, 8.0, if on { LIT } else { WALL }, 1.0)?;
+        if !on {
+            c.outline(r, 8.0, 2.0, EDGE)?;
+        }
+        let (ink, soft) = if on { (ON_LIT, ON_LIT) } else { (INK, INK_2) };
+        const BAR: f32 = 360.0;
+        const SAYS: f32 = 130.0;
+        let says = if one.muted { t("Muted").into() } else { format!("{}%", one.volume) };
+        c.text(&says, rect(x + wide - 24.0 - SAYS, y, SAYS, LINE), 22.0, 600, At::Right, ink)?;
+        let bar = x + wide - 24.0 - SAYS - 12.0 - BAR;
+        c.outline(rect(bar, y + 22.0, BAR, 14.0), 7.0, 2.0, if on { ON_LIT } else { EDGE })?;
+        if one.volume > 0 {
+            let part = (BAR * f32::from(one.volume.min(100)) / 100.0).max(14.0);
+            // Muted, it only shows where the volume goes back to.
+            let r = rect(bar, y + 22.0, part, 14.0);
+            if one.muted { c.outline(r, 7.0, 2.0, ink)? } else { c.fill(r, 7.0, ink, 1.0)? }
+        }
+        let tag = match one.key.as_str() {
+            mixer::ALL => p.sound.as_str(),
+            mixer::GAME => t("Game"),
+            _ => "",
+        };
+        let room = bar - x - 48.0;
+        let name = (c.measure(&one.name, 24.0, 600)? + 2.0).min(if tag.is_empty() { room } else { room - 110.0 });
+        c.text(&one.name, rect(x + 24.0, y, name, LINE), 24.0, 600, At::Left, ink)?;
+        c.text(tag, rect(x + 24.0 + name + 14.0, y, (room - name - 14.0).max(1.0), LINE), 18.0, 400, At::Left, soft)?;
+    }
+    if more {
+        // How much of the list this is, and where in it.
+        let (whole, n) = (LINE + STEP * (LINES - 1) as f32, list.len() as f32);
+        c.fill(rect(right - 8.0, top + 86.0, 8.0, whole), 4.0, SKIRTING, 1.0)?;
+        c.fill(rect(right - 8.0, top + 86.0 + whole * first as f32 / n, 8.0, whole * LINES as f32 / n), 4.0, INK_2, 1.0)?;
+    }
+
+    let y = top + 362.0;
+    let mut from = x;
+    let mut key = |names: &[&str], says: &str| -> Result<()> {
+        for name in names {
+            let wide = if name.len() > 1 { 52.0 } else { 40.0 };
+            c.key(name, rect(from, y, wide, 40.0), SKIRTING, INK, 18.0)?;
+            from += wide + 8.0;
+        }
+        let wide = c.measure(says, 20.0, 400)? + 2.0;
+        c.text(says, rect(from + 4.0, y, wide.min((right - from - 4.0).max(1.0)), 40.0), 20.0, 400, At::Left, INK)?;
+        from += 4.0 + wide + 32.0;
+        Ok(())
+    };
+    key(&["LB", "RB"], t("Volume down and up"))?;
+    let muted = list.get(at).is_some_and(|p| p.muted);
+    key(&["A"], if muted { t("Unmute") } else { t("Mute") })?;
+    key(&["B"], t("Back"))
+}
+
+pub fn mixer_picture(p: &Content, list: Vec<Program>, at: usize, path: &str) -> Result<()> {
+    let r = screen();
+    let c = Canvas::new(r, scale_of(r), true)?;
+    c.draw(1.0, |c| draw_mixer(c, p, &list, at))?;
+    let _ = c.save(path);
     Ok(())
 }
 
@@ -400,6 +605,37 @@ mod tests {
     }
 
     #[test]
+    fn the_mixer_is_walked_and_left() {
+        let rest = keyboard::Pad::default();
+        let b = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| keyboard::Pad { buttons: b.0, ..rest };
+        let stick = |x: f32, y: f32| keyboard::Pad { sticks: [(x, y), (0.0, 0.0)], ..rest };
+        assert_eq!(pick(1, 3, &rest, &b(XINPUT_GAMEPAD_DPAD_DOWN)), Pick::Stay(2));
+        assert_eq!(pick(2, 3, &rest, &b(XINPUT_GAMEPAD_DPAD_DOWN)), Pick::Stay(2));
+        assert_eq!(pick(0, 0, &rest, &stick(0.0, -0.9)), Pick::Stay(0));
+        assert_eq!(pick(1, 3, &rest, &stick(0.1, 0.9)), Pick::Stay(0));
+        assert_eq!(pick(1, 3, &b(XINPUT_GAMEPAD_A), &rest), Pick::Mute);
+        // Y opened it: letting go of it once does not also close it.
+        assert_eq!(pick(1, 3, &rest, &rest), Pick::Stay(1));
+        assert_eq!(pick(1, 3, &b(XINPUT_GAMEPAD_B), &rest), Pick::Back);
+        assert_eq!(pick(1, 3, &b(XINPUT_GAMEPAD_Y), &rest), Pick::Back);
+        // Left and right turn it.
+        assert_eq!(Dial::default().step(&sideways(&stick(-0.9, 0.2)), Instant::now()), Some(false));
+        assert_eq!(Dial::default().step(&sideways(&b(XINPUT_GAMEPAD_DPAD_RIGHT)), Instant::now()), Some(true));
+        assert_eq!(Dial::default().step(&sideways(&stick(0.5, 0.9)), Instant::now()), None);
+    }
+
+    #[test]
+    fn the_chosen_line_is_always_shown() {
+        for lines in 1..9 {
+            for at in 0..lines {
+                let first = first_line(at, lines);
+                assert!((first..first + LINES).contains(&at) && (first == 0 || first + LINES <= lines), "{at} of {lines}");
+            }
+        }
+        assert_eq!((first_line(2, 6), first_line(3, 6), first_line(5, 6)), (0, 1, 2));
+    }
+
+    #[test]
     fn the_cards_are_walked_and_chosen_when_let_go() {
         let rest = keyboard::Pad::default();
         let b = |b: XINPUT_GAMEPAD_BUTTON_FLAGS| keyboard::Pad { buttons: b.0, ..rest };
@@ -420,5 +656,6 @@ mod tests {
         assert_eq!(step((1, 1), 3, &b(XINPUT_GAMEPAD_A), &rest), Step::Done(Some((1, 1))));
         assert_eq!(step((1, 1), 3, &b(XINPUT_GAMEPAD_B), &rest), Step::Done(None));
         assert_eq!(step((1, 1), 3, &b(XINPUT_GAMEPAD_X), &rest), Step::Sound);
+        assert_eq!(step((1, 1), 3, &b(XINPUT_GAMEPAD_Y), &rest), Step::Mixer);
     }
 }

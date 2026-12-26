@@ -323,7 +323,7 @@ fn steady(name: &str) -> String {
     }
 }
 
-fn devices() -> windows::core::Result<IMMDeviceEnumerator> {
+pub fn devices() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
 
@@ -387,7 +387,7 @@ pub fn volume() -> Option<u8> {
 }
 
 /// The next step of 5 up or down.
-fn louder(now: u8, up: bool) -> u8 {
+pub fn louder(now: u8, up: bool) -> u8 {
     if up { (now / 5 * 5 + 5).min(100) } else { now.saturating_sub(1) / 5 * 5 }
 }
 
@@ -400,6 +400,18 @@ pub fn turn_volume(up: bool) {
         if up {
             let _ = v.SetMute(false, std::ptr::null());
         }
+    }
+}
+
+/// How loud the current output is, in percent, and whether it is muted.
+pub fn loudness_now() -> Option<(u8, bool)> {
+    let v = loudness()?;
+    Some((percent(&v)?, unsafe { v.GetMute() }.is_ok_and(|m| m.as_bool())))
+}
+
+pub fn mute(on: bool) {
+    if let Some(v) = loudness() {
+        let _ = unsafe { v.SetMute(on, std::ptr::null()) };
     }
 }
 

@@ -545,18 +545,10 @@ pub fn let_go() {
     }
 }
 
-/// How full the emptiest connected controller is, 0 to 3. None with a cable, or when it does not say.
-pub fn battery() -> Option<u8> {
+/// The places that had a controller when last looked at.
+pub fn connected() -> Vec<u32> {
     let found = FOUND.lock().unwrap_or_else(|e| e.into_inner()).0;
-    (0..4u32)
-        .filter(|i| found & 1 << i != 0)
-        .filter_map(|i| {
-            let mut b = XINPUT_BATTERY_INFORMATION::default();
-            let rc = unsafe { XInputGetBatteryInformation(i, BATTERY_DEVTYPE_GAMEPAD, &mut b) };
-            let known = b.BatteryType == BATTERY_TYPE_ALKALINE || b.BatteryType == BATTERY_TYPE_NIMH;
-            (rc == 0 && known).then_some(b.BatteryLevel.0)
-        })
-        .min()
+    (0..4u32).filter(|i| found & 1 << i != 0).collect()
 }
 
 const WIDTH: f32 = 1060.0;

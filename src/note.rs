@@ -1,4 +1,5 @@
 //! The short notice shown over everything on the TV, such as when the sound moves.
+use crate::battery::Charge;
 use crate::overlay::*;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -120,18 +121,20 @@ fn icon(c: &Canvas, i: Icon, x: f32, y: f32) -> Result<()> {
             c.fill(r(35.5, 5.0, 3.0, 20.0), 0.0, 0x7f93c2, 1.0)?;
             c.fill(r(41.5, 5.0, 3.0, 20.0), 0.0, 0x7f93c2, 1.0)
         }
-        Icon::Battery => battery(c, x + 2.0, y + 4.0, 22.0, 0),
+        Icon::Battery => battery(c, x + 2.0, y + 4.0, 22.0, Charge::step(0)),
     }
 }
 
-/// A battery `high` tall, with 0 to 3 of its 3 parts full.
-pub fn battery(c: &Canvas, x: f32, y: f32, high: f32, level: u8) -> Result<()> {
+/// A battery `high` tall, as full as the controller says.
+pub fn battery(c: &Canvas, x: f32, y: f32, high: f32, b: Charge) -> Result<()> {
     let k = high / 22.0;
     let r = |a: f32, b: f32, w: f32, h: f32| rect(x + a * k, y + b * k, w * k, h * k);
     c.outline(r(0.0, 0.0, 38.0, 22.0), 5.0 * k, 3.0 * k, INK_2)?;
     c.fill(r(39.5, 7.0, 4.0, 8.0), 1.5 * k, INK_2, 1.0)?;
-    let full = f32::from(level.min(3)) / 3.0;
-    let (wide, paint) = if level <= 1 { (7.0, WARN) } else { (28.0 * full, INK_2) };
+    let full = b.percent.map_or(f32::from(b.level) / 3.0, |p| f32::from(p) / 100.0);
+    let paint = if b.low() { WARN } else { INK_2 };
+    // Never quite empty: it is still on. Without a percentage, low is always the same sliver.
+    let wide = if b.percent.is_none() && b.level <= 1 { 7.0 } else { (28.0 * full).max(4.0) };
     c.fill(r(5.0, 5.0, wide, 12.0), 1.5 * k, paint, 1.0)
 }
 

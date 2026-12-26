@@ -12,7 +12,7 @@ pub struct Game {
     pub app: u32,
     pub name: String,
     /// Where it is installed. Its windows belong to programs in here.
-    dir: PathBuf,
+    pub dir: PathBuf,
     /// When it was last played, in Steam's seconds.
     played: u64,
 }
@@ -129,6 +129,13 @@ fn area(h: HWND) -> i64 {
     i64::from(r.right - r.left) * i64::from(r.bottom - r.top)
 }
 
+/// The number of the program that a window belongs to.
+pub fn program_of(h: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    pid
+}
+
 /// The game's largest window. One started by another shop's launcher lives outside the game's
 /// folder: then it is the window in front, when it fills its screen and is not one of `others`.
 pub fn window(game: Option<&Game>, others: &[isize], screens: &[Screen]) -> Option<HWND> {
@@ -136,9 +143,7 @@ pub fn window(game: Option<&Game>, others: &[isize], screens: &[Screen]) -> Opti
         return stand_in();
     }
     let of = |h: HWND| {
-        let mut pid = 0;
-        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        sys::process_path(pid).unwrap_or_default()
+        sys::process_path(program_of(h)).unwrap_or_default()
     };
     if let Some(g) = game {
         let own = windows().into_iter().filter(|h| inside(&of(*h), &g.dir) && area(*h) >= 320 * 200).max_by_key(|h| area(*h));
@@ -156,7 +161,7 @@ pub fn window(game: Option<&Game>, others: &[isize], screens: &[Screen]) -> Opti
     (!not_games.contains(&name)).then_some(front)
 }
 
-fn inside(program: &str, dir: &Path) -> bool {
+pub fn inside(program: &str, dir: &Path) -> bool {
     let dir = format!("{}\\", dir.display()).to_lowercase();
     dir.len() > 1 && program.to_lowercase().starts_with(&dir)
 }
